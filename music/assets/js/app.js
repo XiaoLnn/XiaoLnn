@@ -123,12 +123,12 @@ async function requestData(action, params, signal) {
       headers: { Accept: 'application/json' },
     })
   } catch (e) {
-    if (signal.aborted) throw e
-    return musicRequest(action, params, signal)
+    if (signal?.aborted) throw e
+    throw Error('跨域代理连接失败，请检查 Cloudflare Worker 地址及部署状态')
   }
   if (!response.headers.get('content-type')?.includes('application/json')) {
-    if (response.status === 401 || response.status === 403) throw Error('预览登录已失效，请刷新页面')
-    return musicRequest(action, params, signal)
+    if (response.status === 401 || response.status === 403) throw Error('代理拒绝访问，请检查 Cloudflare Worker 的 PAGES_ORIGIN 设置')
+    throw Error('代理没有返回 JSON，请检查 Worker 路由和部署日志')
   }
   const data = await response.json()
   if (!response.ok || data.error) throw Error(data.error || '接口没有返回数据')
