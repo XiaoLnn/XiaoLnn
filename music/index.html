@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="nie-api" content="" />
+    <meta name="nie-review" content="" />
+    <meta name="theme-color" content="#151935" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="description" content="Nie Music，聚合网易云音乐、QQ 音乐和酷狗音乐的搜索、热评与歌单。" />
+    <title>Nie Music · 发现音乐</title>
+    <link rel="icon" href="./assets/images/logo.svg" />
+    <link rel="stylesheet" href="./assets/css/app.css" />
+    <link rel="stylesheet" href="./assets/css/glass.css" />
+    <link rel="preload" href="./assets/images/moonsea.webp" as="image" />
+    <script type="module" src="./assets/js/app.js?v=8"></script>
+  </head>
+  <body>
+    <div id="ambience"></div>
+    <div class="app">
+      <aside class="side glass" id="side" aria-label="音乐导航">
+        <button class="brand" data-page="home">
+          <img src="./assets/images/logo.svg" alt="" width="38" height="38" />Nie Music
+        </button>
+        <div class="navscroll">
+          <nav id="nav"></nav>
+          <section id="sideHot" class="hotZone" aria-label="网易云热门歌单"></section>
+          <div id="myLists"></div>
+          <div class="localTools">
+            <button class="navlink importBtn" data-act="create" aria-label="新建歌单">
+              <i data-icon="plus"></i><span>新建</span>
+            </button>
+            <button class="navlink importBtn" data-act="import" aria-label="导入歌单">
+              <i data-icon="import"></i><span>导入</span>
+            </button>
+          </div>
+        </div>
+        <div class="identity">
+          <img src="./assets/images/touxiang.jpg" alt="" />
+          <div><b>Nie</b><small>Nie Music</small></div>
+          <button data-act="settings" data-icon="gear" aria-label="设置"></button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <h1 id="pageTitle">发现音乐</h1>
+          <form id="searchBox" class="glass" role="search">
+            <button type="submit" data-icon="search" aria-label="开始搜索"></button>
+            <input
+              id="query"
+              aria-label="搜索歌曲、歌手或专辑"
+              placeholder="搜索歌曲、歌手或 MID"
+              type="search"
+              enterkeyhint="search"
+              autocomplete="off"
+              maxlength="100"
+            />
+            <button
+              type="button"
+              data-act="searchClear"
+              id="searchClear"
+              aria-label="清除搜索"
+              data-icon="close"
+              hidden
+            ></button>
+            <kbd>/</kbd>
+          </form>
+          <button data-act="import" class="glass tool" id="topImport">
+            <i data-icon="import"></i><span>导入歌单</span>
+          </button>
+          <button data-act="fullscreen" class="glass round" data-icon="expand" aria-label="全屏"></button>
+          <button
+            data-act="settings"
+            class="glass round phoneOnly"
+            data-icon="gear"
+            aria-label="设置"
+          ></button>
+        </header>
+        <div id="scroll">
+          <section id="duckPanel" aria-label="随机唱鸭" class="glass" hidden>
+            <div id="stage">
+              <div class="singVisual">
+                <div class="disc"><img alt="" id="singerPhoto" /></div>
+                <div class="spectrum" id="duckWave" aria-hidden="true"></div>
+              </div>
+              <video id="clip" playsinline preload="metadata" hidden></video>
+            </div>
+            <div class="duckInfo">
+              <small class="duckLabel"><i data-icon="mic"></i> 随机唱鸭</small>
+              <h2 id="singer"></h2>
+              <small id="clipType"></small>
+              <div class="duckTools">
+                <button data-act="duck" class="pill white"><i data-icon="refresh"></i>换一个</button>
+                <button data-act="exitDuck" class="pill">返回音乐</button>
+              </div>
+            </div>
+            <button data-act="hideDuck" class="round glass" data-icon="down" aria-label="收起唱鸭"></button>
+          </section>
+          <div id="view"></div>
+        </div>
+      </main>
+      <div id="now" hidden></div>
+      <footer class="glass" id="player">
+        <div class="current">
+          <button id="detail" data-act="now">
+            <img id="art" alt="" /><span><b id="trackName"></b><small id="by"></small></span>
+          </button>
+          <button id="fav" data-act="fav" aria-label="喜欢"></button>
+        </div>
+        <div class="controls">
+          <div class="transports">
+            <button data-act="shuffle" data-icon="shuffle" aria-label="随机播放"></button>
+            <button data-act="prev" data-icon="prev" aria-label="上一首"></button>
+            <button data-act="play" id="play" aria-label="播放" data-icon="play"></button>
+            <button data-act="next" data-icon="next" aria-label="下一首"></button>
+            <button data-act="repeat" data-icon="repeat" aria-label="循环播放"></button>
+          </div>
+          <div class="timeline">
+            <time id="elapsed">0:00</time>
+            <input type="range" min="0" max="1000" value="0" aria-label="播放进度" id="seek" />
+            <time id="length">0:00</time>
+          </div>
+        </div>
+        <div class="utilities">
+          <button data-act="now" aria-label="同步歌词" data-icon="lyrics"></button>
+          <button data-act="queue" aria-label="播放队列" data-icon="queue"></button>
+          <div class="divider"></div>
+          <button data-act="mute" data-icon="loud" aria-label="静音"></button>
+          <input type="range" id="volume" value="75" min="0" max="100" aria-label="音量" />
+        </div>
+      </footer>
+      <nav id="phone" class="glass"></nav>
+    </div>
+    <audio id="duckAudio" preload="none"></audio>
+    <audio id="audio" preload="none"></audio>
+    <dialog id="modal" class="glass"><div id="dialogContent"></div></dialog>
+    <input hidden id="file" type="file" accept="application/json,.json" />
+    <div id="toast" role="status" hidden></div>
+    <noscript>请开启 JavaScript 以使用 Nie Music。</noscript>
+  </body>
+</html>
