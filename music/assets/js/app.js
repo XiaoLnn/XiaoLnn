@@ -672,7 +672,7 @@ let radio = false,
 function hero() {
   const batch = hotBatch()
   const choice = batch[bannerIndex - 1]
-  const img = choice ? mixes[bannerIndex - 1].img : 'moonsea'
+  const collage = recommendedTracks().map((t) => '<img alt="" src="' + escape(imageFor(t)) + '" decoding="async">').join('')
   const sub = choice ? '<p>' + playCount(choice.plays) + '次播放 · ' + choice.total + ' 首</p>' : ''
   const actions = choice
     ? action('hotPlay', 'play', '播放全部', 'pill white', 'data-hot="' + choice.id + '"') +
@@ -682,10 +682,7 @@ function hero() {
   $('banner').innerHTML =
     '<section class="hero ' +
     (choice ? 'featured' : 'radar') +
-    '" style="background-image:url(' +
-    imgRoot +
-    img +
-    '.webp)"><div class="heroBody"><div class="eyebrow">' +
+    ' albumHero"><div class="albumMosaic" aria-hidden="true">' + collage + '</div><div class="heroBody"><div class="eyebrow">' +
     (choice ? icon('wave') + '网易云热门歌单' : icon('radar') + '为你推荐') +
     '</div><h2>' +
     escape(choice?.name || '音乐雷达') +
@@ -740,10 +737,14 @@ function filters(combined = false) {
     '</div>'
   )
 }
-function showRecommended() {
+function recommendedTracks() {
   const order = [0, 4, 2, 20, 3, 13, 5, 9, 11, 1, 16, 19, 21, 6, 22, 18, 12, 10, 17, 14, 8, 7, 15, 23]
   const n = (batchIndex % 3) * 8
-  showTracks(order.slice(n, n + 8).map((i) => selection[i]))
+  return order.slice(n, n + 8).map((i) => selection[i]).filter(Boolean)
+}
+function showRecommended() {
+  showTracks(recommendedTracks())
+  if (page === 'home') hero()
 }
 function status(message, retry = false) {
   $('tracks').innerHTML =
@@ -1632,6 +1633,34 @@ function addTracks(i, tracks) {
   if ((page === 'list' && i === listIndex) || page === 'library') renderPage()
   toast(p.tracks.length === before ? '歌曲已在歌单中' : '已加入「' + p.name + '」')
 }
+async function downloadTrack(t) {
+  if (!t || !providers[t.source]) return toast('当前没有可下载的歌曲')
+  if (document.body.classList.contains('duckActive')) return toast('请先返回音乐播放')
+  toast('正在查找可下载音源…')
+  try {
+    const data = await api('play', mediaParams(t))
+    if (data.preview || !data.urls?.length) return toast('该歌曲没有完整可用音源')
+    for (const url of candidates(data.urls)) {
+      try {
+        const response = await fetch(url, { signal: deadline(60000) })
+        if (!response.ok || response.status === 206) continue
+        const blob = await response.blob()
+        if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) continue
+        const ext = /mpeg|mp3/i.test(blob.type) ? 'mp3' : /flac/i.test(blob.type) ? 'flac' : /wav/i.test(blob.type) ? 'wav' : /ogg/i.test(blob.type) ? 'ogg' : /mp4|aac|m4a/i.test(blob.type) ? 'm4a' : (new URL(data.urls[0]).pathname.match(/\.(mp3|m4a|flac|wav|ogg|aac)$/i)?.[1] || 'audio')
+        const object = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = object
+        a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
+        document.body.append(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(object), 60000)
+        return toast('已发起下载')
+      } catch {}
+    }
+    toast('音源不支持下载，请在原平台获取')
+  } catch (e) { toast(e.message || '下载失败') }
+}
 function songMenu(t) {
   selectedSong = t
   modal(
@@ -1641,6 +1670,7 @@ function songMenu(t) {
       '<span>' +
       escape([t.artist, t.album, providers[t.source]].filter(Boolean).join(' · ')) +
       '</span></div><div class="menu">' +
+      action('downloadSelected', 'down', '下载歌曲', '') +
       action('playNext', 'queue', '下一首播放', '') +
       action('addSong', 'plus', '加入歌单', '') +
       action('likeSelected', 'heart', favorites(t) ? '取消喜欢' : '我喜欢', '') +
@@ -1867,6 +1897,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'newQuote') return newQuote()
   if (a === 'hideDuck') return foldDuck(true)
   if (a === 'exitDuck') return stopDuck(true)
+  if (a === 'downloadCurrent') return downloadTrack(current)
+  if (a === 'downloadSelected') { const t = selectedSong; closeModal(); return downloadTrack(t) }
   if (a === 'duck') return singDuck()
   if (a === 'radar') return playRadar()
   if (d.page) return go(d.page)
