@@ -262,6 +262,7 @@ let queues = mixes[0].order.map((i) => selection[i]),
   isPreview = false
 const audio = $('audio'),
   favorites = (t) => lib.favorites.some((s) => key(t) === key(s))
+let qualityPreference = read('nie-quality-preference', 'auto')
 let currentComment = current,
   comments = [],
   chartCache = {},
@@ -299,8 +300,30 @@ function playCount(n) {
       ? Math.floor(n / 1e4) + '万'
       : String(n)
 }
+function dailyNumber() {
+  const d = new Date()
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000)
+}
 function hotBatch() {
-  return [0, 1, 2].map((i) => hotItems[(hotOffset + i) % hotItems.length])
+  const pool = uniqueHot(hotItems)
+  return [0, 1, 2].map(i => pool[(dailyNumber() * 3 + hotOffset + i) % pool.length]).filter(Boolean)
+}
+function uniqueHot(items) { return [...new Map(items.map(p => [p.id, p])).values()] }
+const bannerLoads = new Map()
+function playlistArtwork(p) {
+  const saved = hotCache.get(p.id) || localSection('playlist', 'netease', p.id)
+  if (!bannerLoads.has(p.id) && !hotCache.has(p.id)) {
+    bannerLoads.set(p.id, api('playlist', {source:'netease',id:p.id}).then(data => {
+      if (data?.tracks?.length) {
+        hotCache.set(p.id,data)
+        if (page === 'home' && hotBatch()[bannerIndex-1]?.id === p.id) hero()
+      }
+    }).catch(() => {}))
+  }
+  const covers = [...new Set((saved?.tracks || []).filter(t=>t.cover || coverIds.has(t.id)).map(t=>imageFor(t)))]
+  if (!covers.length) return [hotCover(p)]
+  const start = dailyNumber() % covers.length
+  return [...covers.slice(start), ...covers.slice(0,start)].slice(0,8)
 }
 function hotCover(p) {
   return hotCovers.get(p.id) === p.cover
@@ -672,7 +695,8 @@ let radio = false,
 function hero() {
   const batch = hotBatch()
   const choice = batch[bannerIndex - 1]
-  const collage = recommendedTracks().map((t) => '<img alt="" src="' + escape(imageFor(t)) + '" decoding="async">').join('')
+  const artwork = choice ? playlistArtwork(choice) : [...new Set(recommendedTracks().map(t=>imageFor(t)))]
+  const collage = artwork.map(url => '<img alt="" src="' + escape(url) + '" decoding="async">').join('')
   const sub = choice ? '<p>' + playCount(choice.plays) + '次播放 · ' + choice.total + ' 首</p>' : ''
   const actions = choice
     ? action('hotPlay', 'play', '播放全部', 'pill white', 'data-hot="' + choice.id + '"') +
@@ -682,7 +706,7 @@ function hero() {
   $('banner').innerHTML =
     '<section class="hero ' +
     (choice ? 'featured' : 'radar') +
-    ' albumHero"><div class="albumMosaic" aria-hidden="true">' + collage + '</div><div class="heroBody"><div class="eyebrow">' +
+    ' albumHero"><div class="albumMosaic mosaic' + Math.min(8,artwork.length) + '" aria-hidden="true">' + collage + '</div><div class="heroBody"><div class="eyebrow">' +
     (choice ? icon('wave') + '网易云热门歌单' : icon('radar') + '为你推荐') +
     '</div><h2>' +
     escape(choice?.name || '音乐雷达') +
@@ -739,7 +763,7 @@ function filters(combined = false) {
 }
 function recommendedTracks() {
   const order = [0, 4, 2, 20, 3, 13, 5, 9, 11, 1, 16, 19, 21, 6, 22, 18, 12, 10, 17, 14, 8, 7, 15, 23]
-  const n = (batchIndex % 3) * 8
+  const n = ((dailyNumber() + batchIndex) % 3) * 8
   return order.slice(n, n + 8).map((i) => selection[i]).filter(Boolean)
 }
 function showRecommended() {
@@ -1112,6 +1136,17 @@ function stopLoad() {
   audio.load()
   updateControls()
 }
+function qualityMenu() {
+  modal('音质选择', '<p>当前音源：' + escape(quality || '尚未获取') + '</p><p>接口未提供多档音质时，将明确提示，不会把普通音质标成无损。</p><div class="menu">' +
+    [['auto','自动 · 使用可用音源'],['high','高音质优先 · 320 kbps'],['lossless','无损优先 · FLAC']].map(([v,label]) => action('setQuality','check',label + (qualityPreference===v?' ✓':''),'','data-quality="'+v+'"')).join('') + '</div>')
+}
+function qualityNotice(data) {
+  if (qualityPreference === 'auto') return
+  const label = String(data.quality || '')
+  const lossless = /flac|lossless|无损/i.test(label) || (data.urls || []).some(u=>/\.flac(?:[?&#]|$)/i.test(u))
+  const high = lossless || Number(label.match(/(\d+)\s*kbps/i)?.[1] || 0)>=320
+  if (!(qualityPreference==='lossless'?lossless:high)) toast('当前接口未提供所选音质，使用原始可用音源')
+}
 function mediaParams(t) {
   return {
     source: t.source,
@@ -1214,6 +1249,7 @@ async function playAt(list, i = 0, payload = null, skip = 0) {
         if (!alive()) return
       }
       quality = data.quality || ''
+      qualityNotice(data)
       isPreview = !!data.preview
       viaSource = data.source && data.source !== sourceTrack.source ? data.source : ''
       if (!current.cover && data.cover) current.cover = data.cover
@@ -1897,6 +1933,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'newQuote') return newQuote()
   if (a === 'hideDuck') return foldDuck(true)
   if (a === 'exitDuck') return stopDuck(true)
+  if (a === 'quality') return qualityMenu()
+  if (a === 'setQuality') { qualityPreference = d.quality; pin('nie-quality-preference',qualityPreference); closeModal(); toast('已保存音质偏好；实际音质取决于接口'); return }
   if (a === 'downloadCurrent') return downloadTrack(current)
   if (a === 'downloadSelected') { const t = selectedSong; closeModal(); return downloadTrack(t) }
   if (a === 'duck') return singDuck()
