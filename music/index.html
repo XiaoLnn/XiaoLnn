@@ -12,7 +12,7 @@
     <title>Nie Music · 发现音乐</title>
     <link rel="icon" href="./assets/images/logo.svg" />
     <link rel="stylesheet" href="./assets/css/app.css" />
-    <link rel="stylesheet" href="./assets/css/glass.css?v=18" />
+    <link rel="stylesheet" href="./assets/css/glass.css?v=19" />
     <link rel="preload" href="./assets/images/moonsea.webp" as="image" />
     <script type="module" src="./assets/js/app.js?v=18"></script>
   </head>
@@ -36,6 +36,7 @@
             </button>
           </div>
         </div>
+        <a class="authorLink" href="https://xiaolnne.shop/" target="_blank" rel="noopener noreferrer">关于作者 ↗</a>
         <div class="identity">
           <img src="./assets/images/touxiang.jpg" alt="" />
           <div><b>Nie</b><small>Nie Music</small></div>
@@ -45,6 +46,7 @@
       <main>
         <header>
           <h1 id="pageTitle">发现音乐</h1>
+          <a class="authorLink authorMobile" href="https://xiaolnne.shop/" target="_blank" rel="noopener noreferrer">作者 ↗</a>
           <form id="searchBox" class="glass" role="search">
             <button type="submit" data-icon="search" aria-label="开始搜索"></button>
             <input
@@ -120,6 +122,7 @@
             <time id="elapsed">0:00</time>
             <input type="range" min="0" max="1000" value="0" aria-label="播放进度" id="seek" />
             <time id="length">0:00</time>
+            <button type="button" class="revealControls" aria-label="展开播放控制" aria-expanded="false" hidden>···</button>
           </div>
         </div>
         <div class="utilities">
@@ -138,5 +141,19 @@
     <input hidden id="file" type="file" accept="application/json,.json" />
     <div id="toast" role="status" hidden></div>
     <noscript>请开启 JavaScript 以使用 Nie Music。</noscript>
+  <script>
+      const reveal = document.querySelector('.revealControls');
+      reveal.hidden = false;
+      reveal.addEventListener('click', () => {
+        const open = document.getElementById('player').classList.toggle('controlsOpen');
+        reveal.setAttribute('aria-expanded', String(open));
+      });
+      new MutationObserver(() => {
+        if (!document.body.classList.contains('expanded')) {
+          document.getElementById('player').classList.remove('controlsOpen');
+          reveal.setAttribute('aria-expanded', 'false');
+        }
+      }).observe(document.body, {attributes:true, attributeFilter:['class']});
+    </script>
   </body>
 </html>
