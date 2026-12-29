@@ -2214,16 +2214,29 @@ function importDialog() {
 let parsedList
 async function parsePlaylist() {
   const n = ++importSerial
-  const link = $('link').value.trim(),
-    source = $('platform').value,
+  let link = $('link').value.trim()
+  const source = $('platform').value,
     custom = $('customName').value.trim()
   if (!link) return
+  if (source === 'qq') {
+    const shared = link.match(/https?:\/\/[^\s<>"“”]+/i)?.[0]
+    if (shared) {
+      try {
+        const u = new URL(shared.replace(/[，。；、）]+$/, ''))
+        if (/(^|\.)qq\.(com|cn)$/i.test(u.hostname)) {
+          const id = u.searchParams.get('disstid') || u.searchParams.get('dissid') || u.searchParams.get('playlistId') || u.pathname.match(/\/(?:playlist|playsquare)\/(\d+)/i)?.[1]
+          link = id && /^\d+$/.test(id) ? id : u.href
+        }
+      } catch {}
+    }
+  }
   $('parseBtn').disabled = true
   $('parseBtn').textContent = '解析中…'
   $('importStatus').textContent = '正在读取公开歌单，请稍候'
   try {
     const p = await api('playlist', { link, source })
     if (n !== importSerial) return
+    if (!Array.isArray(p?.tracks) || !p.tracks.length) throw Error('未读取到歌曲，请确认歌单公开且链接或 ID 正确。QQ 分享短链接失败时可尝试完整链接或数字 ID。')
     const match = lib.playlists.find((t) => t.originId === p.id && t.originPlatform === p.source)
     parsedList = {
       id: match?.id || crypto.randomUUID(),
