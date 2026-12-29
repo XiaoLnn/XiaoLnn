@@ -1,23 +1,63 @@
-# Nie Music 8.0
+# Nie Music
 
-## GitHub Pages 静态版
+[在线体验](https://xiaolnne.shop/music/) · [播放器入口](./index.html) · [音乐 API 仓库](https://github.com/XiaoLnn/music-api) · [返回仓库首页](../README.md)
 
-将压缩包里的 index.html、.nojekyll 和 assets 一起放到仓库根目录。更新旧站时同时覆盖 HTML 和 assets，保留 assets 的目录结构。选择 GitHub 的 Settings → Pages → Deploy from a branch → main → / (root)。无需构建。请通过 HTTPS 网址访问。
+Nie Music 是一个无需前端构建的网页音乐播放器。首页根据推荐歌单生成专辑封面拼图，播放页用简化的进度条为同步歌词留出空间。收藏与歌单保存在当前浏览器，打开网站就可以开始使用。
 
-## 音乐与唱鸭
+## 使用指南
 
-- 搜索使用洛苏的 qqmusic、kgmusic、wymusic，传入 ss，QQ 音乐也接受 mid。搜索结果保存原始关键词和序号。点歌时以 mid 或 ss 与 n 取当前媒体链接。其它平台目录仅用于补充曲目信息、榜单、歌词和歌单。保留了旧版酷我歌单兼容入口。
-- 同一版本无可用音源时，会从另两个洛苏接口里匹配相同曲名和歌手的版本。已提供时长时还会比对时长，换源会在底栏注明。试听与会员限制由平台决定。
-- 雷达请求 wyrgb，没有地址时会重新抽取。唱鸭请求 sjcy，优先内嵌视频，只有清唱时显示动态封面。点击底栏封面可展开或收起唱鸭，下一首可更换清唱，返回音乐可恢复上一首。浏览器要求再次操作时，轻点底栏播放。
-- 语录请求 jhyl。页面内置部分榜单、歌单与热评，实际播放需要联网。收藏、歌单和语录在当前浏览器保存，切换域名前可导出 JSON。
+- **找歌**　输入歌名或歌手，查看网易云音乐、QQ 音乐和酷狗音乐的结果。向下滚动可继续加载。也可以用「雷达」随机选歌，或用「随机唱鸭」听清唱片段。
+- **导入歌单**　粘贴网易云或 QQ 音乐的公开歌单链接。只输入数字 ID 时需要选择平台。预览中会列出已读取的歌曲数量，重复导入会合并已有条目。
+- **同步歌词**　点播放栏封面进入播放页，点歌词可跳转。右上角菜单提供播放控制。支持 Media Session 的浏览器可向系统提供曲名、歌手、封面和进度。锁屏显示和后台播放由系统决定，关闭页面后无法保证继续播放。
+- **保存音乐库**　更换浏览器或域名前，先在设置里导出 JSON。备份包含收藏和歌单，不包含音频文件。
 
-## 需要跨域转发时
+### 音质与下载
 
-默认配置直接请求 api.luosu.top。GitHub Pages 只托管静态文件，若接口未向网页开放跨域读取，或媒体地址只能由取到地址的服务端访问，可使用压缩包里独立的 cloudflare/worker.js。它不需要任何第三方密钥。
+| 音源 | 可选档位 | 初始播放档位 |
+| --- | --- | --- |
+| 网易云音乐 | 超清母带、Hi-Res、无损、极高 | Hi-Res |
+| QQ 音乐 | 臻品母带、Hi-Res、无损、高品质 | 高品质 |
 
-1. 在你自己的 Cloudflare Worker 部署 cloudflare/worker.js 的完整模块。该文件仅提供接口，无需另传网页文件。
-2. 给 Worker 设置文本变量 PAGES_ORIGIN，值为 GitHub Pages 的来源，例如 https://yourname.github.io 。使用自定义域名时填写自定义域名的 HTTPS 来源，不含仓库路径。此设置控制浏览器跨域读取，无法替代身份验证。
-3. 将 index.html 的 nie-api 元标签改为指向自己的服务，例如 `<meta name="nie-api" content="https://your-worker.example.workers.dev/api/" />`。重新上传 index.html。保持 content 为空即可切回直连。
-4. Worker 只转发指定接口和媒体域名。搜索词、歌曲标识和临时媒体链接会经部署的服务处理，请仅使用你信任的服务。站点预览已启用同源服务，无需改动。
+播放和下载可以分别选档。下载高规格音源时优先检查 FLAC 文件头，文件名按「歌名 - 歌手」生成。MP3 和 FLAC 会尝试写入封面与歌词。浏览器支持流式下载时可在下载管理器查看进度，其他情况下页面显示接收进度，完成后再保存。下载结束前请保持页面打开。
 
-随包不包含歌曲和视频文件。上游临时链接、跨域规则、区域及平台授权仍可能限制可播放内容。
+曲目、试听范围和实际音质取决于平台返回的数据。请仅保存有权下载的内容。仓库不包含歌曲音频。
+
+## 本地运行
+
+在仓库根目录执行以下命令，需要 Python 3。
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1
+```
+
+打开 <http://127.0.0.1:8080/music/>。静态页面可以直接预览。若要联调在线功能，请在自己的后端允许该本地来源，并更新下面的接口地址。直接双击 HTML 会影响模块加载和下载组件。
+
+## 部署到自己的域名
+
+1. 部署 [music-api](https://github.com/XiaoLnn/music-api) 到 Netlify。按后端仓库的 `netlify.toml` 使用 `public` 和 `netlify/functions`。
+2. 将后端环境变量 `PAGES_ORIGIN` 设为前端来源，例如 `https://example.org`，不带 `/music/`。多个来源用英文逗号分隔。修改后重新部署。
+3. 编辑 [index.html](./index.html) 的 `nie-api` 元标签，并同步修改 `preconnect` 的域名。以下地址需要换成自己的服务。
+
+   ```html
+   <meta name="nie-api" content="https://your-site.netlify.app/api/">
+   <link rel="preconnect" href="https://your-site.netlify.app" crossorigin>
+   ```
+
+4. 在 GitHub Pages 选择从 `main` 分支的根目录发布。保留 `music/` 目录结构。若使用自己的域名，替换仓库根目录的 `CNAME` 和站点地图中的域名。使用 GitHub 默认域名时移除自定义域名配置。
+5. 在 HTTPS 下检查搜索、播放、歌词、切换音质和下载。发布新版静态文件时，同步更新入口中的 JS 与 CSS 版本参数。
+
+> **账号与隐私**　基础接口可以独立使用。可选的 QQ 接口会将服务端配置的 Cookie 用于第三方请求，公开访问可能消耗账号额度。自行部署时建议保持关闭，直到完成访问控制并确认服务可信。不要把 Cookie 写入前端、仓库或日志。跨域来源限制不能替代身份验证。
+
+## 维护入口
+
+| 文件 | 用途 |
+| --- | --- |
+| [index.html](./index.html) | 页面结构、接口地址与资源版本 |
+| [assets/js/app.js](./assets/js/app.js) | 播放队列、搜索、歌词、弹窗和下载流程 |
+| [assets/js/library.js](./assets/js/library.js) | 歌曲数据处理、歌单合并及 LRC 解析 |
+| [assets/js/music.js](./assets/js/music.js) | 静态曲库与备用请求逻辑 |
+| [assets/css/app.css](./assets/css/app.css) · [glass.css](./assets/css/glass.css) | 响应式布局和玻璃界面 |
+| [download-sw.js](./download-sw.js) | 在下载专用路径中向浏览器传送音频流 |
+| [legacy-pages/](./legacy-pages/) · [cloudflare/](./cloudflare/) | 旧版 Pages Functions 与 Worker，当前 Netlify 部署不依赖这些文件 |
+
+前端采用 [Apache License 2.0](./LICENSE)。第三方平台、商标和媒体内容的权利归各自权利人所有。
