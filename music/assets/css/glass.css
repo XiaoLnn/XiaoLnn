@@ -1601,3 +1601,22 @@ body.expanded #ltools small{font-size:10px;white-space:nowrap}
  body.expanded #now{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
 }
 @media(prefers-reduced-motion:reduce){body.expanded #player .transports{transition:none}}
+
+/* Desktop slim glass rails */
+@media(min-width:801px){
+ body.expanded{--rail-height:34px;--rail-bottom:calc(16px + env(safe-area-inset-bottom))}
+ body.expanded #player{max-width:760px;height:auto;min-height:0}
+ body.expanded #player .controls{height:var(--rail-height);min-height:0;box-sizing:border-box;padding:0 12px;gap:0}
+ body.expanded #player .timeline{height:100%;min-height:0;gap:9px}
+ body.expanded #player .timeline time{font-size:11px;line-height:1}
+ body.expanded #player .transports{height:100%;gap:4px}
+ body.expanded #player .transports button[data-act],body.expanded #player .transports #play{width:27px;height:27px;min-height:0;padding:3px}
+ body.expanded #player .transports .icon{width:15px;height:15px}
+ body.expanded #player .transports #play .icon{width:19px;height:19px}
+ body.expanded #player #seek{height:4px;margin:0}
+ body.expanded #player #seek::-webkit-slider-thumb{width:10px;height:10px}
+ body.expanded #player #seek::-moz-range-thumb{width:10px;height:10px}
+ body.expanded #now:not(.showArt) #ltools{height:var(--rail-height);min-height:0;padding:0 9px}
+ body.expanded #ltools button{width:26px;height:26px;font-size:12px}
+ body.expanded #ltools .icon{width:15px;height:15px}
+}
