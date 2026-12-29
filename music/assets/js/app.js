@@ -556,7 +556,7 @@ function go(p, opts = {}) {
   closeModal()
   page = p
   if (!opts.keep) {
-    tab = p === 'search' ? 'all' : 'netease'
+    tab = p === 'search' ? 'qq' : 'netease'
     chartTab = 'hot'
     batchIndex = 0
   }
@@ -862,7 +862,7 @@ function hero() {
 function filters(combined = false) {
   return (
     '<div class="platforms glass">' +
-    Object.entries(combined ? { all: '全部', ...primary } : primary)
+    Object.entries(combined ? { qq: primary.qq, ...primary } : primary)
       .map(
         ([s, label]) =>
           '<button data-source="' +
@@ -1013,7 +1013,7 @@ async function loadChart(token, force = false) {
 let localResults = {}
 async function loadSearch(token, extra = false) {
   if (!extra) localResults = {}
-  const sources = tab === 'all' ? Object.keys(primary) : [tab]
+  const sources = [Object.hasOwn(primary, tab) ? tab : 'qq']
   const previous=extra ? activeList.slice() : []
   const pending = sources.filter((s) => !extra || more[s])
   const redraw = () => {
@@ -2515,6 +2515,7 @@ document.addEventListener('click', async (e) => {
     return hero()
   }
   if (d.source) {
+    if (page === 'search' && tab === d.source) return
     tab = d.source
     batchIndex = 0
     chartTab = 'hot'
