@@ -727,10 +727,63 @@ let radio = false,
   radarPending = false,
   rec = null,
   viaSource = ''
+const bannerDay=()=>new Date().toDateString()
+let bannerDaily=read('nie-banner-charts-v1',null), bannerLoading=false, bannerAttempt=0
+function dailyShuffle(items,seed){
+  const a=items.slice()
+  let n=2166136261
+  for(const c of seed) n=Math.imul(n^c.charCodeAt(0),16777619)
+  for(let i=a.length-1;i>0;i--){
+    n=(Math.imul(n,1664525)+1013904223)>>>0
+    const j=n%(i+1);[a[i],a[j]]=[a[j],a[i]]
+  }
+  return a
+}
+async function refreshBannerCharts(){
+  const day=bannerDay()
+  if(bannerLoading || (bannerDaily?.day===day && bannerDaily.complete) || Date.now()-bannerAttempt<60000) return
+  bannerLoading=true;bannerAttempt=Date.now()
+  try{
+    const sources=['netease','qq']
+    const results=await Promise.allSettled(sources.map(source=>api('chart',{source,tab:'hot'})))
+    const previous=bannerDaily?.pools||{}
+    const pools={}
+    let complete=true
+    sources.forEach((source,i)=>{
+      const result=results[i].status==='fulfilled'?results[i].value:null
+      const covers=[...new Set((result?.tracks||[]).filter(t=>t.cover).map(t=>imageFor(t,true)))]
+      pools[source]=covers.length?covers:previous[source]||[]
+      if(!covers.length||result?.offline) complete=false
+    })
+    if(pools.netease.length||pools.qq.length){
+      bannerDaily={day,pools,complete}
+      pin('nie-banner-charts-v1',bannerDaily)
+      if(page==='home' && $('banner')) hero()
+    }
+  }finally{bannerLoading=false}
+}
+function bannerArtwork(index,fallback){
+  const day=bannerDay(),pools=bannerDaily?.pools||{}
+  const used=new Set(),slides=[]
+  const lists=['netease','qq'].map(source=>dailyShuffle(pools[source]||[],day+source))
+  for(let slide=0;slide<=index;slide++){
+    const images=[]
+    for(let j=0;j<8;j++){
+      const first=lists[j%2],second=lists[1-j%2]
+      const url=first.find(u=>!used.has(u))||second.find(u=>!used.has(u))
+      if(url){used.add(url);images.push(url)}
+    }
+    slides.push(images)
+  }
+  const images=slides[index]||[]
+  return images.length?images:fallback.slice(0,8)
+}
+setInterval(()=>{if(page==='home' && $('banner') && bannerDaily?.day!==bannerDay()){hero()}},60000)
 function hero() {
   const batch = hotBatch()
   const choice = batch[bannerIndex - 1]
-  const artwork = choice ? playlistArtwork(choice) : [...new Set(recommendedTracks().map(t=>imageFor(t)))]
+  const artwork = bannerArtwork(bannerIndex, choice ? playlistArtwork(choice) : [...new Set(recommendedTracks().map(t=>imageFor(t)))])
+  void refreshBannerCharts()
   const collage = artwork.map(url => '<img alt="" src="' + escape(url) + '" decoding="async">').join('')
   const sub = choice ? '<p>' + playCount(choice.plays) + '次播放 · ' + choice.total + ' 首</p>' : ''
   const actions = choice
