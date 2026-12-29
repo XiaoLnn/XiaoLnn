@@ -12,12 +12,12 @@
     <title>Nie Music · 发现音乐</title>
     <link rel="icon" href="./assets/images/logo.svg" />
     <link rel="stylesheet" href="./assets/css/app.css" />
-    <link rel="stylesheet" href="./assets/css/glass.css?v=21" />
+    <link rel="stylesheet" href="./assets/css/glass.css?v=22" />
     <link rel="preload" href="./assets/images/moonsea.webp" as="image" />
     <script type="module" src="./assets/js/app.js?v=21"></script>
   </head>
   <body>
-    <div id="ambience"></div>
+    <div id="ambience"><div class="musicGlow glowA"></div><div class="musicGlow glowB"></div></div>
     <div class="app">
       <aside class="side glass" id="side" aria-label="音乐导航">
         <button class="brand" data-page="home">
@@ -153,5 +153,62 @@
         }
       }).observe(document.body, {attributes:true, attributeFilter:['class']});
     </script>
-  </body>
+  <script>
+(() => {
+  const art = document.getElementById('art');
+  const root = document.documentElement;
+  const layers = [...document.querySelectorAll('.musicGlow')];
+  let last = '', serial = 0, active = 0;
+  function apply() {
+    const src = art.getAttribute('src');
+    if (!src || src === last) return;
+    last = src;
+    const token = ++serial;
+    let url;
+    try { url = new URL(src, location.href); } catch { return; }
+    if (!['http:', 'https:'].includes(url.protocol)) return;
+    const display = new Image();
+    display.onload = () => {
+      if (token !== serial) return;
+      active = 1-active;
+      layers[active].style.backgroundImage = 'url(' + JSON.stringify(url.href) + ')';
+      layers[active].classList.add('visible');
+      layers[1-active].classList.remove('visible');
+      root.classList.add('artTheme');
+    };
+    display.src = url.href;
+    // Canvas sampling is optional: artwork glow still works for non-CORS images.
+    const sample = new Image();
+    sample.crossOrigin = 'anonymous';
+    sample.onload = () => {
+      if (token !== serial) return;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 24;
+        const ctx = canvas.getContext('2d', {willReadFrequently:true});
+        ctx.drawImage(sample,0,0,24,24);
+        const data = ctx.getImageData(0,0,24,24).data;
+        let groups = Array.from({length:12},()=>({r:0,g:0,b:0,n:0,w:0}));
+        for(let i=0;i<data.length;i+=4){
+          const r=data[i],g=data[i+1],b=data[i+2],max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min;
+          if(data[i+3]<128 || max<30 || min>235) continue;
+          let h=d===0?0:max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;
+          const bucket=groups[Math.min(11,Math.floor(h*2))];
+          bucket.r+=r;bucket.g+=g;bucket.b+=b;bucket.n++;bucket.w+=1+d/80;
+        }
+        groups=groups.filter(x=>x.n).sort((a,b)=>b.w-a.w);
+        const rgb=(x,scale)=>x?[x.r,x.g,x.b].map(v=>Math.round(v/x.n*scale)).join(' '):'92 75 125';
+        root.style.setProperty('--song-rgb',rgb(groups[0],.8));
+        root.style.setProperty('--song-rgb2',rgb(groups[1]||groups[0],.65));
+      } catch {}
+    };
+    root.style.removeProperty('--song-rgb');
+    root.style.removeProperty('--song-rgb2');
+    sample.src=url.href;
+  }
+  new MutationObserver(apply).observe(art,{attributes:true,attributeFilter:['src']});
+  apply();
+})();
+</script>
+</body>
 </html>
