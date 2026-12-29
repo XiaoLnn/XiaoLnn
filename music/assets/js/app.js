@@ -202,6 +202,8 @@ async function startMedia(media, urls, alive) {
     if (!alive()) return 'cancelled'
     let timeout
     try {
+      try { if(navigator.audioSession) navigator.audioSession.type='playback' } catch {}
+      media.preload='auto'
       media.src = src
       await Promise.race([
         media.play(),
@@ -313,17 +315,29 @@ function syncSession(media, time, duration) {
     positionStamp=Date.now()
     try { session.setPositionState?.({duration,position:Math.min(duration,Math.max(time,0)),playbackRate:media.playbackRate}) } catch {}
   }
-  if (!duckSession && session.metadata && lockLines.length) {
-    const i=lockLines.findLastIndex(l=>l.time<=time)
-    if (i!==lockIndex) {
-      lockIndex=i
-      const line=lockLines[i]?.text
-      try {session.metadata.artist=line ? current.artist+' · '+line : current.artist} catch {}
-    }
-  }
+
 }
 try { if (navigator.audioSession) navigator.audioSession.type='playback' } catch {}
-document.addEventListener('visibilitychange',()=>{positionStamp=0;lockIndex=-1;progress()})
+function refreshSystemSession(){
+  try { if(navigator.audioSession) navigator.audioSession.type='playback' } catch {}
+  const session=navigator.mediaSession
+  if(!session) return
+  const media=activeMedia()
+  if(!duckSession && window.MediaMetadata){
+    try{
+      const artwork=[...new Set([imageFor(current,true),imageFor(current),imgRoot+'share-logo.png'])].map(src=>({src:new URL(src,location.href).href}))
+      session.metadata=new MediaMetadata({title:current.title||'Nie Music',artist:current.artist||'',album:current.album||'Nie Music',artwork})
+    }catch{}
+  }
+  try{session.playbackState=media.paused||media.ended?'paused':'playing'}catch{}
+  positionStamp=0
+  syncSession(media,media.currentTime||0,media.duration)
+}
+document.addEventListener('visibilitychange',refreshSystemSession)
+window.addEventListener('pageshow',refreshSystemSession)
+for(const event of ['play','playing','pause','loadedmetadata','durationchange','seeked','ended']){
+  audio.addEventListener(event,refreshSystemSession)
+}
 
 let currentComment = current,
   comments = [],
@@ -1657,7 +1671,7 @@ $('volume').oninput = (e) => setVolume(e.target.value)
 $('seek').oninput = (e) => seek((activeMedia().duration * e.target.value) / 1000)
 if ('mediaSession' in navigator) {
   for (const [act, fn] of Object.entries({
-    play: () => activeMedia().paused && toggle(),
+    play: () => { const media=activeMedia(); if(media.paused){ if(media.getAttribute('src')&&!media.error) media.play().catch(()=>{}); else if(!isBusy) toggle() } },
     pause: () => activeMedia().pause(),
     previoustrack: () => switchTrack(-1),
     nexttrack: () => switchTrack(1),
