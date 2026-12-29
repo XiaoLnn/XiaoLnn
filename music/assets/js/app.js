@@ -110,7 +110,6 @@ const bridge = (() => {
     return null
   }
 })()
-const searchProxyCooldown=new Map()
 async function requestData(action, params, signal) {
   if (bridge && action==='play' && params.source==='qq' && !params.alternate) {
     try {
@@ -127,34 +126,6 @@ async function requestData(action, params, signal) {
     } catch(e) { if (signal?.aborted) throw e }
   }
   if (!bridge) return musicRequest(action, params, signal)
-  if(action==='search'){
-    const endpoints=[bridge,'https://noisy-surf-b563.1652939626-a36.workers.dev/api/']
-    const ordered=endpoints.sort((a,b)=>Math.max(0,(searchProxyCooldown.get(a)||0)-Date.now())-Math.max(0,(searchProxyCooldown.get(b)||0)-Date.now()))
-    let last
-    for(const base of ordered){
-      if(signal?.aborted) throw signal.reason
-      try{
-        const endpoint=new URL('music',base)
-        endpoint.search=new URLSearchParams({action,...params})
-        const response=await fetch(endpoint,{cache:'no-store',credentials:'omit',signal:combineSignals([signal,deadline(9500)].filter(Boolean)),headers:{Accept:'application/json'}})
-        if(!response.ok) throw Error('HTTP '+response.status)
-        const data=await response.json()
-        if(data.error || !Array.isArray(data.tracks)) throw Error(data.error||'搜索响应格式不正确')
-        searchProxyCooldown.delete(base)
-        return data
-      }catch(e){
-        if(signal?.aborted) throw e
-        last=e
-        searchProxyCooldown.set(base,Date.now()+120000)
-      }
-    }
-    try{
-      return await musicRequest(action,params,combineSignals([signal,deadline(15000)].filter(Boolean)))
-    }catch(e){
-      if(signal?.aborted) throw e
-      throw Error('在线搜索暂不可用，请稍后重试')
-    }
-  }
   const endpoint = new URL('music', bridge)
   endpoint.search = new URLSearchParams({ action, ...params })
   let response
