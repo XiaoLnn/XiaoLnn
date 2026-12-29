@@ -2224,7 +2224,7 @@ async function parsePlaylist() {
       try {
         const u = new URL(shared.replace(/[，。；、）]+$/, ''))
         if (/(^|\.)qq\.(com|cn)$/i.test(u.hostname)) {
-          const id = u.searchParams.get('disstid') || u.searchParams.get('dissid') || u.searchParams.get('playlistId') || u.pathname.match(/\/(?:playlist|playsquare)\/(\d+)/i)?.[1]
+          const id = u.searchParams.get('disstid') || u.searchParams.get('dissid') || u.searchParams.get('playlistId') || (/\/(?:playlist\.html|playlist|playsquare)(?:\/|$)/i.test(u.pathname) ? u.searchParams.get('id') : null) || u.pathname.match(/\/(?:playlist|playsquare)\/(\d+)/i)?.[1]
           link = id && /^\d+$/.test(id) ? id : u.href
         }
       } catch {}
