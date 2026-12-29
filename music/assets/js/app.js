@@ -158,12 +158,12 @@ function candidates(urls) {
       continue
     }
     if (direct.protocol !== 'https:' || direct.username || direct.password) continue
+    options.push(direct.href)
     if (bridge) {
       const stream = new URL('media', bridge)
       stream.searchParams.set('u', direct.href)
       options.push(stream.href)
     }
-    options.push(direct.href)
   }
   return [...new Set(options)]
 }
@@ -177,7 +177,7 @@ async function startMedia(media, urls, alive) {
       await Promise.race([
         media.play(),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(Error('媒体加载超时')), 13000)
+          timeout = setTimeout(() => reject(Error('媒体加载超时')), src===list[0] && list.length>1 ? 4800 : 13000)
         }),
       ])
       return alive() ? 'playing' : 'cancelled'
@@ -1227,7 +1227,7 @@ function qualityMenu(t = current, download = false) {
   if (duckSession) return toast('唱鸭仅提供原始流')
   const choices = levels[t.source]
   if (!choices && !download) return toast('该平台仅提供默认音质')
-  if (download) downloadSong = t
+  if (download) {downloadSong=t;downloadWorker ||= prepareDownload()}
   const entries = choices || [['best','原始音源']]
   const selected = download ? (t.source==='netease'?'hires':entries[0][0]) : preference(t.source)
   const cards = entries.map(([v,label]) =>
@@ -1266,6 +1266,47 @@ function mediaParams(t) {
     ...(t.lookup ? { lookup: t.lookup, position: t.position } : {}),
   }
 }
+const playbackCache=new Map()
+const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify([key(t),yz,t.lookup,t.position])
+function cachedPlay(t) {
+  const k=playbackKey(t), hit=playbackCache.get(k)
+  if (hit && hit.until>Date.now()) return hit.promise
+  if (playbackCache.size>=12) playbackCache.delete(playbackCache.keys().next().value)
+  const entry={until:Date.now()+60000}
+  const discard=()=>{ if(playbackCache.get(k)===entry) playbackCache.delete(k) }
+  entry.promise=api('play',mediaParams(t)).then(data=>{
+    if (!data.urls?.length || data.preview || data.alternate) discard()
+    return data
+  },e=>{discard();throw e})
+  playbackCache.set(k,entry)
+  return entry.promise
+}
+let warmedID=-1
+audio.addEventListener('timeupdate',()=>{
+  if (warmedID===playID || duckSession || radio || isBusy || audio.paused || navigator.connection?.saveData ||
+      !Number.isFinite(audio.duration) || audio.duration-audio.currentTime>20 || !['normal','list'].includes(mode)) return
+  const next=queues[index+1] || (mode==='list' && queues[0])
+  if (!next || queues.length<2) return
+  warmedID=playID
+  cachedPlay(next).catch(()=>{})
+})
+// Start resolving when a user presses a track, without buffering the audio.
+document.addEventListener('pointerdown', e=>{
+  if(e.button!==0 || navigator.connection?.saveData) return
+  const row=e.target.closest('[data-act="track"]')?.closest('[data-row]')
+  if(!row) return
+  const t=activeList[+row.dataset.row]
+  if(!t || (page==='queue' && +row.dataset.row===index)) return
+  if(e.pointerType==='touch') {
+    const start=()=>{cleanup();cachedPlay(t).catch(()=>{})}
+    const cleanup=()=>{
+      row.removeEventListener('pointerup',start)
+      row.removeEventListener('pointercancel',cleanup)
+    }
+    row.addEventListener('pointerup',start,{once:true})
+    row.addEventListener('pointercancel',cleanup,{once:true})
+  } else cachedPlay(t).catch(()=>{})
+})
 function radarBusy(busy) {
   radarPending = busy
   const btn = document.querySelector('[data-act=radar]')
@@ -1350,7 +1391,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     const alive = () => id === playID && !controller.signal.aborted
     let data = payload?.urls?.length
       ? payload
-      : await api('play', mediaParams(sourceTrack), controller.signal)
+      : await cachedPlay(sourceTrack)
     if (!alive()) return
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) {
@@ -1382,10 +1423,10 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
       const result = await startMedia(audio, data.urls, alive)
       if (alive() && resume?.paused) audio.pause()
       if (!alive()) return
-      if (result === 'failed') continue
+      if (result === 'failed') {playbackCache.delete(playbackKey(sourceTrack));continue}
       isBusy = false
       updateControls()
-      if (result === 'gesture') toast('轻点底部播放键继续听歌')
+      if (result === 'gesture') toast(isNow()?'轻点右上角更多，选择继续播放':'轻点底部播放键继续听歌')
       else if (isPreview) toast('平台仅提供试听片段')
       else if (viaSource) toast('正在播放' + providers[viaSource] + '的同名同歌手版本')
       return
@@ -1739,6 +1780,35 @@ let duckSession = null,
 let selectedSong,
   modalMode = '',
   importSerial = 0
+let anchorPoint
+document.addEventListener('click', e=>{
+  const b=e.target.closest('button,a,input')
+  if (!b || $('modal').contains(b)) return
+  const r=b.getBoundingClientRect()
+  anchorPoint={x:e.detail?e.clientX:r.left+r.width/2,y:e.detail?e.clientY:r.top+r.height/2,
+    top:r.top,bottom:r.bottom}
+},true)
+function placeSheet(){
+  const box=$('modal')
+  if (!box.open) return
+  const v=window.visualViewport, w=v?.width||innerWidth, h=v?.height||innerHeight
+  const ox=v?.offsetLeft||0, oy=v?.offsetTop||0
+  box.style.maxHeight=Math.min(580,h*.77)+'px'
+  box.style.maxWidth=Math.max(100,w-24)+'px'
+  const a=anchorPoint||{x:w/2,y:h/2,top:h/2,bottom:h/2}
+  const clamp=(n,min,max)=>Math.max(min,Math.min(max,n))
+  const width=box.offsetWidth,height=box.offsetHeight
+  const x=clamp(a.x-width*.5,ox+12,ox+w-width-12)
+  const below=oy+h-a.bottom, above=a.top-oy
+  const y=clamp(below>=height+22 || below>=above ? a.bottom+9 : a.top-height-9,oy+12,oy+h-height-12)
+  box.style.left=x+'px'
+  box.style.top=y+'px'
+  box.style.transformOrigin=clamp(a.x-x,0,width)+'px '+clamp(a.y-y,0,height)+'px'
+}
+new ResizeObserver(placeSheet).observe($('dialogContent'))
+window.addEventListener('resize',placeSheet)
+window.visualViewport?.addEventListener('resize',placeSheet)
+window.visualViewport?.addEventListener('scroll',placeSheet)
 function modal(title, content, mode = '') {
   $('modal').scrollTop=0
   modalMode = mode
@@ -1750,7 +1820,8 @@ function modal(title, content, mode = '') {
     '</div>' +
     content
   if (!$('modal').open) $('modal').showModal()
-  $('dialogContent').querySelector('input,textarea')?.focus()
+  placeSheet()
+  $('dialogContent').querySelector('input,textarea')?.focus({preventScroll:true})
 }
 function closeModal() {
   importSerial++
@@ -1801,8 +1872,9 @@ async function tagged(blob, ext, t, data) {
   const readBytes = async (a,n)=>new Uint8Array(await blob.slice(a,a+n).arrayBuffer())
   const header = await readBytes(0,10)
   let lyrics = data.lrc, pic, mime
+  const tagTimeout=deadline(2000)
   await Promise.allSettled([
-    !lyrics && api('lyrics',mediaParams(t),deadline(6000)).then(x=>{ lyrics=x.lrc }),
+    !lyrics && api('lyrics',mediaParams(t),tagTimeout).then(x=>{ lyrics=x.lrc }),
     (async()=>{
       const cover=data.cover || t.cover
       if (!cover) return
@@ -1814,7 +1886,7 @@ async function tagged(blob, ext, t, data) {
       }
       for (const url of urls) {
         try {
-          const r=await fetch(url,{signal:deadline(4000)})
+          const r=await fetch(url,{signal:tagTimeout})
           if (!r.ok) continue
           const b=await r.blob()
           if (!b.size || b.size>4000000 || !/^image\/(png|jpeg)$/.test(b.type)) continue
@@ -1873,52 +1945,196 @@ async function audioFormat(blob,url) {
   if (/flac/i.test(blob.type)) return null
   return /mpeg|mp3/i.test(blob.type)?'mp3':new URL(url).pathname.match(/\.(mp3|m4a|wav|ogg|aac)$/i)?.[1]
 }
-async function saveSongFile(blob,ext,t,data) {
-  const output=await tagged(blob,ext,t,data).catch(()=>blob)
-  const object = URL.createObjectURL(output)
-  const a = document.createElement('a')
-  a.href = object
-  a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(object), 60000)
-  return toast('已发起下载 · '+ext.toUpperCase()+' '+(data.quality || ''))
-}
-async function downloadTrack(t, choice) {
-  if (!t || !providers[t.source]) return toast('当前没有可下载的歌曲')
-  if (document.body.classList.contains('duckActive')) return toast('请先返回音乐播放')
-  toast('正在查找可下载音源…')
+const downloadScope = new URL('./__download/',location.href)
+let downloadWorker
+async function prepareDownload(){
+  if (!navigator.serviceWorker || !window.isSecureContext) return null
   try {
-    const list=levels[t.source]
-    const preferFlac = list && !['hq','exhigh'].includes(choice)
-    const options = preferFlac ? [...new Set([choice,...list.map(x=>x[0])])] : [choice]
-    let fallback
-    const seen=new Set()
-    for (const yz of options) {
-      const data=await api('play',{...mediaParams(t),yz,download:'1'}).catch(()=>null)
-      if (!data?.urls?.length || data.preview || data.source!==t.source) continue
-      const urls=data.urls.filter(u=>!seen.has(u))
-      for (const u of urls) seen.add(u)
-      for (const url of candidates(urls)) {
-        try {
-          const response = await fetch(url, { signal: deadline(60000) })
-          if (!response.ok || response.status === 206) continue
-          const blob = await response.blob()
-          if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) continue
-          const ext=await audioFormat(blob,urls[0])
-          if (!ext) continue
-          if (!preferFlac || ext==='flac') return await saveSongFile(blob,ext,t,data)
-          fallback ||= {blob,ext,data}
-          break
-        } catch {}
+    const reg=await navigator.serviceWorker.register('./download-sw.js',{scope:downloadScope.href})
+    if (reg.active?.state==='activated') return reg.active
+    const sw=reg.installing || reg.waiting || reg.active
+    return await new Promise(resolve=>{
+      const timer=setTimeout(()=>resolve(null),4500)
+      sw?.addEventListener('statechange',()=>{
+        if(sw.state==='activated'){clearTimeout(timer);resolve(sw)}
+      })
+    })
+  } catch { return null }
+}
+// Read the file progressively. Small ranges also fit the serverless media relay.
+async function openAudio(url) {
+  const controller=new AbortController()
+  const stop=()=>{clearTimeout(timer);controller.abort()}
+  let offset=0,total=0,reader,end,part=false,timer
+  const arm=()=>{clearTimeout(timer);timer=setTimeout(stop,30000)}
+  async function open(){
+    arm()
+    const r=await fetch(url,{headers:{Range:'bytes='+offset+'-'+(offset+2097151)},signal:controller.signal,credentials:'omit'})
+    const type=r.headers.get('content-type')||''
+    if(!r.body || !/^(audio\/|application\/octet-stream)/i.test(type)) throw Error('无效的音频响应')
+    part=r.status===206
+    if(part){
+      const range=/^bytes (\d+)-(\d+)\/(\d+)$/i.exec(r.headers.get('content-range')||'')
+      if(!range || +range[1]!==offset || +range[2]<offset || +range[2]>=+range[3] || (total && total!==+range[3])) throw Error('分段信息不完整')
+      total=+range[3]
+      end=+range[2]+1
+    } else {
+      if(offset || r.status!==200) throw Error('音源不可用')
+      end=total=Number(r.headers.get('content-length'))||0
+    }
+    reader=r.body.getReader()
+    clearTimeout(timer)
+    return type
+  }
+  async function read(){
+    for(;;){
+      arm()
+      const {value,done}=await reader.read()
+      clearTimeout(timer)
+      if(!done){
+        offset+=value.byteLength
+        if(end && offset>end) throw Error('分段大小异常')
+        return value
+      }
+      if(end && offset!==end) throw Error('下载中断')
+      if(!part || offset>=total) return null
+      await open()
+    }
+  }
+  try {
+    const type=await open()
+    const head=[]
+    let size=0
+    while(size<10){
+      const chunk=await read()
+      if(!chunk) throw Error('音频为空')
+      head.push(chunk);size+=chunk.length
+    }
+    const ext=await audioFormat(new Blob(head,{type}),url)
+    if(!ext) throw Error('无法识别格式')
+    return {ext,total,read,stop,head,type}
+  } catch(e){clearTimeout(timer);stop();throw e}
+}
+async function prepareHeader(file,t,data){
+  const {head,read,type,ext}=file
+  let size=head.reduce((n,b)=>n+b.length,0)
+  if(['flac','mp3'].includes(ext)){
+    // Only buffer metadata, plus at least one audio byte for the tag writer.
+    let pos=ext==='flac'?4:0
+    while(pos<5000000){
+      const need=pos+(ext==='flac'?4:10)
+      while(size<need){const b=await read();if(!b) break;head.push(b);size+=b.length}
+      if(size<need) break
+      const h=new Uint8Array(await new Blob(head).slice(pos,need).arrayBuffer())
+      if(ext==='mp3') pos=h[0]===73?10+h.slice(6).reduce((a,b)=>a*128+b,0)+(h[3]===4 && h[5]&16?10:0):0
+      else pos+=4+h[1]*65536+h[2]*256+h[3]
+      if(pos>=5000000) break
+      if(ext==='mp3'||h[0]&128){
+        while(size<=pos){const b=await read();if(!b) break;head.push(b);size+=b.length}
+        break
       }
     }
-    if (fallback) {
-      return saveSongFile(fallback.blob,fallback.ext,t,fallback.data)
+  }
+  const raw=new Blob(head,{type})
+  const out=await tagged(raw,ext,t,data).catch(()=>raw)
+  file.size=file.total?file.total+out.size-raw.size:0
+  file.first=new Uint8Array(await out.arrayBuffer())
+  head.length=0
+}
+async function sendDownload(file,name,meter){
+  let bytes=0
+  async function next(){
+    const b=file.first || await file.read()
+    file.first=null
+    if(b){
+      bytes+=b.length
+      meter.textContent='下载中 · '+(file.size?Math.floor(bytes*100/file.size)+'% · ':'')+(bytes/1048576).toFixed(1)+' MB'
     }
-    toast('音源不支持下载，请在原平台获取')
-  } catch (e) { toast(e.message || '下载失败') }
+    return b
+  }
+  const sw=await downloadWorker
+  if(sw){
+    const id=crypto.randomUUID(), frame=document.createElement('iframe')
+    frame.hidden=true
+    const {port1,port2}=new MessageChannel()
+    const started=await new Promise(resolve=>{
+      const timeout=setTimeout(()=>{port1.close();frame.remove();resolve(false)},4500)
+      port1.onmessage=async({data})=>{
+        if(data==='ready'){
+          frame.src=new URL(id,downloadScope).href
+          document.body.append(frame)
+        } else if(data==='pull'){
+          clearTimeout(timeout)
+          resolve(true)
+          try{
+            const b=await next()
+            if(b){port1.postMessage(b);return}
+            port1.postMessage('end')
+          }catch{port1.postMessage('error');toast('下载中断，请重试')}
+        } else if(data!=='cancel') return
+        if(data==='ready') return
+        file.stop()
+        meter.remove()
+        port1.close()
+        setTimeout(()=>frame.remove(),30000)
+      }
+      try{sw.postMessage({id,name,size:file.size},[port2])}catch{clearTimeout(timeout);resolve(false)}
+    })
+    if(started) return
+    port1.close()
+    frame.remove()
+  }
+  // Older browsers can still show page-level byte progress.
+  const chunks=[]
+  for(;;){const b=await next();if(!b)break;chunks.push(b)}
+  const link=document.createElement('a')
+  link.download=name
+  link.href=URL.createObjectURL(new Blob(chunks,{type:file.type}))
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+  file.stop()
+  meter.remove()
+}
+async function downloadTrack(t,choice){
+  if(!t || !providers[t.source]) return toast('当前没有可下载的歌曲')
+  downloadWorker ||= prepareDownload()
+  const meter=document.createElement('div')
+  meter.className='downloadMeter'
+  document.body.append(meter)
+  let fallback,selected
+  try{
+    const prefer=levels[t.source] && !['hq','exhigh'].includes(choice)
+    const options=prefer?[...new Set([choice,t.source==='qq'?'sq':'lossless',...levels[t.source].map(([v])=>v)])]:[choice]
+    const seen=new Set()
+    for(const yz of options){
+      meter.textContent='正在获取音源 · '+yz.toUpperCase()
+      const hit=playbackCache.get(playbackKey(t,yz))
+      let data=hit?.until>Date.now()?await hit.promise.catch(()=>null):null
+      if(!data?.urls?.length || data.preview || data.source!==t.source)
+        data=await api('play',{...mediaParams(t),yz,download:'1'}).catch(()=>null)
+      if(!data?.urls?.length || data.preview || data.source!==t.source) continue
+      for(const url of candidates(data.urls)){
+        if(seen.has(url)) continue
+        seen.add(url)
+        const file=await openAudio(url).catch(()=>null)
+        if(!file) continue
+        if(!prefer || file.ext==='flac'){selected={file,data};break}
+        file.stop()
+        fallback ||= {url,data}
+        break
+      }
+      if(selected || (fallback && ['lossless','sq'].includes(yz))) break
+    }
+    if(!selected && fallback) selected={file:await openAudio(fallback.url),data:fallback.data}
+    if(!selected) throw Error('没有可下载的完整音源')
+    const {file,data}=selected
+    meter.textContent='正在准备 '+file.ext.toUpperCase()+' · '+t.title
+    await prepareHeader(file,t,data)
+    const name=(t.title+' - '+t.artist).replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,140)+'.'+file.ext
+    await sendDownload(file,name,meter)
+  }catch(e){selected?.file.stop();meter.remove();toast(e.message || '下载失败')}
 }
 function songMenu(t) {
   selectedSong = t
@@ -1929,6 +2145,7 @@ function songMenu(t) {
       '<span>' +
       escape([t.artist, t.album, providers[t.source]].filter(Boolean).join(' · ')) +
       '</span></div><div class="menu">' +
+      (isNow() ? action('play',audio.paused?'play':'pause',audio.paused?'继续播放':'暂停播放','')+action('prev','prev','上一首','')+action('next','next','下一首','')+action('quality','wave','播放音质','') : '') +
       action('downloadSelected', 'down', '下载歌曲', '') +
       action('playNext', 'queue', '下一首播放', '') +
       action('addSong', 'plus', '加入歌单', '') +
@@ -2157,6 +2374,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'hideDuck') return foldDuck(true)
   if (a === 'exitDuck') return stopDuck(true)
   if (a === 'quality') return qualityMenu()
+  if ($('modal').open && ['play','next','prev'].includes(a)) closeModal()
   if (a === 'setQuality') return changeQuality(d.source,d.quality)
   if (a === 'pickAudio') {
     for (const tile of all('#modal .soundTile')) tile.setAttribute('aria-pressed',String(tile===b))
