@@ -110,7 +110,53 @@ const bridge = (() => {
     return null
   }
 })()
+let qqPrivateKey = ''
+async function privateQQ(body,key,signal) {
+  const r = await fetch('https://noisy-surf-b563.1652939626-a36.workers.dev/private/qq',{
+    method:'POST', credentials:'omit', redirect:'error', cache:'no-store', signal,
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+    body:JSON.stringify(body)
+  })
+  if (!r.ok) throw Error(r.status===401?'私人口令错误':r.status===503?'请先设置 Worker 的两个密钥':'私人接口不可用')
+  return r.json()
+}
+function qqAccess() {
+  if (qqPrivateKey) {
+    qqPrivateKey=''
+    closeModal()
+    return toast('已退出 QQ 私人模式')
+  }
+  modal('QQ 音乐私人模式','<p>只填写 QQ_PRIVATE_KEY，切勿输入 QQ 密码或 Cookie。启用后，播放和下载 QQ 歌曲时，Worker 会将会员 Cookie 发送给洛苏接口。刷新页面后自动退出。</p>'+
+    '<input type="password" autocomplete="off" id="privateKey" placeholder="独立随机口令，至少 32 位" aria-label="独立口令"><p id="privateStatus" role="status"></p>'+
+    action('enableQQ','check','验证并启用','pill primary'))
+}
+async function enableQQ(button) {
+  const input=$('privateKey'), status=$('privateStatus')
+  const value=input.value.trim()
+  input.value=''
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(value)) {
+    status.textContent='请输入 32–128 位字母、数字、下划线或短横线组成的私人口令'
+    return
+  }
+  button.disabled=true
+  try {
+    const result=await privateQQ({check:true},value,deadline(10000))
+    if (!result.configured) throw Error('请检查 Worker 部署')
+    if (input!==$('privateKey') || !$('modal').open) return
+    qqPrivateKey=value
+    closeModal()
+    toast('私人接口已连接，会员状态以实际播放为准')
+  } catch(e) {status.textContent=e.message+'，请检查 Worker 和私人口令'}
+  finally {button.disabled=false}
+}
 async function requestData(action, params, signal) {
+  if (qqPrivateKey && action==='play' && params.source==='qq' && !params.alternate) {
+    try {
+      const data=await privateQQ({mid:params.id,yz:params.yz},qqPrivateKey,signal)
+      if (data.urls?.length && !data.preview) return data
+    } catch(e) { if (signal?.aborted) throw e }
+    toast('私人接口未提供完整音源，尝试普通接口')
+  }
   if (!bridge) return musicRequest(action, params, signal)
   const endpoint = new URL('music', bridge)
   endpoint.search = new URLSearchParams({ action, ...params })
@@ -2028,6 +2074,7 @@ function settings() {
     '<div class="menu">' +
       action('import', 'import', '导入歌单', '') +
       action('export', 'library', '导出收藏和歌单', '') +
+      action('qqAccess','queue',qqPrivateKey?'退出 QQ 私人模式':'QQ 音乐私人模式','') +
       action('shortcut', 'queue', '键盘快捷键', '') +
       action(
         'contrast',
@@ -2105,6 +2152,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'newQuote') return newQuote()
   if (a === 'hideDuck') return foldDuck(true)
   if (a === 'exitDuck') return stopDuck(true)
+  if (a === 'qqAccess') return qqAccess()
+  if (a === 'enableQQ') return enableQQ(b)
   if (a === 'quality') return qualityMenu()
   if (a === 'setQuality') return changeQuality(d.source,d.quality)
   if (a === 'saveAudio') {closeModal();return downloadTrack(downloadSong,d.quality)}
