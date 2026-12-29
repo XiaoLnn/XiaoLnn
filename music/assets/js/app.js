@@ -1215,22 +1215,32 @@ function stopLoad() {
   updateControls()
 }
 const levels = {
-  netease: [['jymaster','超清母带'],['hires','Hi-Res'],['lossless','无损'],['exhigh','极高'],['higher','较高'],['standard','标准'],['jyeffect','高清环绕声'],['sky','沉浸环绕声'],['dolby','杜比']],
+  netease: [['jymaster','超清母带'],['hires','Hi-Res'],['lossless','无损'],['exhigh','极高']],
   qq: [['master','臻品母带'],['hires','Hi-Res'],['sq','无损'],['hq','高品质']]
 }
-const preference = s => read('quality-'+s, s==='netease'?'hires':'hq')
+const preference = s => {
+  const saved=read('quality-'+s,'')
+  return levels[s]?.some(([v])=>v===saved) ? saved : s==='netease'?'hires':'hq'
+}
 let downloadSong
 function qualityMenu(t = current, download = false) {
   if (duckSession) return toast('唱鸭仅提供原始流')
   const choices = levels[t.source]
   if (!choices && !download) return toast('该平台仅提供默认音质')
   if (download) downloadSong = t
-  const entries = download ? [['best','最高可用 · 默认'], ...(choices || [])] : choices
+  const entries = choices || [['best','原始音源']]
+  const selected = download ? (t.source==='netease'?'hires':entries[0][0]) : preference(t.source)
+  const cards = entries.map(([v,label]) =>
+    '<button class="soundTile" aria-pressed="'+(selected===v)+'" data-act="'+(download?'pickAudio':'setQuality')+
+    '" data-quality="'+v+'" data-source="'+escape(t.source)+'"><small>'+escape(v.toUpperCase())+
+    '</small><strong>'+escape(label)+'</strong>'+icon('check')+'</button>').join('')
   modal(download?'下载歌曲':'播放音质',
-    '<p>'+escape(t.title)+' · '+escape(providers[t.source])+'</p><p>'+
-    (download?'文件名为歌名 - 歌手。MP3、FLAC 尝试写入歌词和封面。':'当前音源 '+escape(quality || '未知')+' · 实际音质以平台返回为准')+
-    '</p><div class="menu">'+entries.map(([v,label],i)=>action(download?'saveAudio':'setQuality',download?'down':'check',
-      label+((download?i===0:preference(t.source)===v)?' ✓':''),'','data-quality="'+v+'" data-source="'+t.source+'"')).join('')+'</div>')
+    '<div class="soundSong">'+cover(t)+'<div><strong>'+escape(t.title)+'</strong><small>'+
+    escape(t.artist+' · '+providers[t.source])+'</small></div></div>'+
+    '<div class="soundGrid">'+cards+'</div>'+
+    (download ? '<p class="soundNote">'+(choices?'优先下载 FLAC，缺少时保留原格式。':'保留原始音频格式。')+'</p>'+
+      action('saveAudio','down','下载到设备','soundSave') :
+      '<p class="soundNote">当前音源 · '+escape(quality || '等待播放')+'</p>'))
 }
 async function changeQuality(source, value) {
   closeModal()
@@ -1730,6 +1740,7 @@ let selectedSong,
   modalMode = '',
   importSerial = 0
 function modal(title, content, mode = '') {
+  $('modal').scrollTop=0
   modalMode = mode
   $('dialogContent').innerHTML =
     '<div class="modalTitle"><h2>' +
@@ -1850,35 +1861,61 @@ async function tagged(blob, ext, t, data) {
   const comments=new Blob([...field(str('Nie Music')),num(values.length).reverse(),...values.flatMap(([k,v])=>field(str(k+'='+v)))])
   return new Blob(['fLaC',...blocks,byte(132),num(comments.size).slice(1),comments,blob.slice(pos)],{type:blob.type})
 }
+async function audioFormat(blob,url) {
+  const head=new Uint8Array(await blob.slice(0,10).arrayBuffer())
+  const tag=String.fromCharCode(...head)
+  if (tag.startsWith('fLaC')) return 'flac'
+  if (tag.startsWith('ID3') || (head[0]===255 && (head[1]&254)===250)) return 'mp3'
+  if (tag.slice(4,8)==='ftyp') return 'm4a'
+  if (tag.startsWith('OggS')) return 'ogg'
+  if (tag.startsWith('RIFF')) return 'wav'
+  if (head[0]===255 && (head[1]&246)===240) return 'aac'
+  if (/flac/i.test(blob.type)) return null
+  return /mpeg|mp3/i.test(blob.type)?'mp3':new URL(url).pathname.match(/\.(mp3|m4a|wav|ogg|aac)$/i)?.[1]
+}
+async function saveSongFile(blob,ext,t,data) {
+  const output=await tagged(blob,ext,t,data).catch(()=>blob)
+  const object = URL.createObjectURL(output)
+  const a = document.createElement('a')
+  a.href = object
+  a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(object), 60000)
+  return toast('已发起下载 · '+ext.toUpperCase()+' '+(data.quality || ''))
+}
 async function downloadTrack(t, choice) {
   if (!t || !providers[t.source]) return toast('当前没有可下载的歌曲')
   if (document.body.classList.contains('duckActive')) return toast('请先返回音乐播放')
   toast('正在查找可下载音源…')
   try {
     const list=levels[t.source]
-    const options=choice==='best' && list ? list.slice(0,t.source==='qq'?4:6).map(x=>x[0]) : [choice]
+    const preferFlac = list && !['hq','exhigh'].includes(choice)
+    const options = preferFlac ? [...new Set([choice,...list.map(x=>x[0])])] : [choice]
+    let fallback
+    const seen=new Set()
     for (const yz of options) {
       const data=await api('play',{...mediaParams(t),yz,download:'1'}).catch(()=>null)
       if (!data?.urls?.length || data.preview || data.source!==t.source) continue
-      for (const url of candidates(data.urls)) {
+      const urls=data.urls.filter(u=>!seen.has(u))
+      for (const u of urls) seen.add(u)
+      for (const url of candidates(urls)) {
         try {
           const response = await fetch(url, { signal: deadline(60000) })
           if (!response.ok || response.status === 206) continue
           const blob = await response.blob()
           if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) continue
-          const ext = /mpeg|mp3/i.test(blob.type) ? 'mp3' : /flac/i.test(blob.type) ? 'flac' : /wav/i.test(blob.type) ? 'wav' : /ogg/i.test(blob.type) ? 'ogg' : /mp4|m4a/i.test(blob.type) ? 'm4a' : /aac/i.test(blob.type) ? 'aac' : (new URL(data.urls[0]).pathname.match(/\.(mp3|m4a|flac|wav|ogg|aac)$/i)?.[1] || 'audio')
-          const output=await tagged(blob,ext,t,data).catch(()=>blob)
-          const object = URL.createObjectURL(output)
-          const a = document.createElement('a')
-          a.href = object
-          a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
-          document.body.append(a)
-          a.click()
-          a.remove()
-          setTimeout(() => URL.revokeObjectURL(object), 60000)
-          return toast('已发起下载 '+(data.quality || ''))
+          const ext=await audioFormat(blob,urls[0])
+          if (!ext) continue
+          if (!preferFlac || ext==='flac') return await saveSongFile(blob,ext,t,data)
+          fallback ||= {blob,ext,data}
+          break
         } catch {}
       }
+    }
+    if (fallback) {
+      return saveSongFile(fallback.blob,fallback.ext,t,fallback.data)
     }
     toast('音源不支持下载，请在原平台获取')
   } catch (e) { toast(e.message || '下载失败') }
@@ -2121,7 +2158,15 @@ document.addEventListener('click', async (e) => {
   if (a === 'exitDuck') return stopDuck(true)
   if (a === 'quality') return qualityMenu()
   if (a === 'setQuality') return changeQuality(d.source,d.quality)
-  if (a === 'saveAudio') {closeModal();return downloadTrack(downloadSong,d.quality)}
+  if (a === 'pickAudio') {
+    for (const tile of all('#modal .soundTile')) tile.setAttribute('aria-pressed',String(tile===b))
+    return
+  }
+  if (a === 'saveAudio') {
+    const choice=$('modal').querySelector('.soundTile[aria-pressed=true]').dataset.quality
+    closeModal()
+    return downloadTrack(downloadSong,choice)
+  }
   if (a === 'downloadCurrent') return qualityMenu(current,true)
   if (a === 'downloadSelected') {closeModal();return qualityMenu(selectedSong,true)}
   if (a === 'duck') return singDuck()
