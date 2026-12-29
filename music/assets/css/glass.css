@@ -1703,3 +1703,10 @@ body.expanded.contrast #player .controls,body.expanded.contrast #now:not(.showAr
 /* V26: center the progress capsule relative to the viewport */
 @media(min-width:801px){body.expanded #player,body.expanded:has(#now:not(.showArt) #ltools button) #player{left:0;right:0;margin-inline:auto;width:min(760px,calc(100vw - 560px));max-width:760px}}
 @media(min-width:481px) and (max-width:800px){body.expanded #player,body.expanded:has(#now:not(.showArt) #ltools button) #player{left:0;right:0;margin-inline:auto;width:calc(100vw - 420px);min-width:0}body.expanded #player{width:calc(100vw - 32px)}body.expanded:has(#now:not(.showArt) #ltools button) #player{width:calc(100vw - 32px);bottom:calc(var(--rail-bottom) + 52px)}body.expanded #now{padding-bottom:calc(120px + env(safe-area-inset-bottom))}}
+
+/* V29: hero follows the same glass palette as the application */
+.hero.albumHero,.artTheme .hero.albumHero{background:linear-gradient(145deg,#ffffff17,#ffffff06),rgb(var(--song-rgb) / .16);border-color:#ffffff24;box-shadow:inset 0 1px 1px #ffffff35,0 8px 30px #0002;backdrop-filter:blur(24px) saturate(145%);-webkit-backdrop-filter:blur(24px) saturate(145%)}
+.hero.albumHero:before,.artTheme .hero.albumHero:before{background:linear-gradient(90deg,rgb(var(--song-rgb) / .88),rgb(var(--song-rgb2) / .60) 34%,transparent 78%),linear-gradient(0deg,#0003,transparent 70%)}
+.hero.albumHero .heroBody{text-shadow:0 2px 12px #0008}
+.albumMosaic{opacity:.86;mask-image:linear-gradient(90deg,transparent,#000 38%)}
+@media(max-width:680px){.hero.albumHero:before,.artTheme .hero.albumHero:before{background:linear-gradient(90deg,rgb(var(--song-rgb) / .94),rgb(var(--song-rgb2) / .68) 45%,transparent 100%)}}
