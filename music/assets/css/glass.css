@@ -1620,3 +1620,50 @@ body.expanded #ltools small{font-size:10px;white-space:nowrap}
  body.expanded #ltools button{width:26px;height:26px;font-size:12px}
  body.expanded #ltools .icon{width:15px;height:15px}
 }
+
+/* Apple Music inspired artwork atmosphere */
+:root{--song-rgb:92 75 125;--song-rgb2:62 78 119}
+.musicGlow{position:absolute;inset:-20%;background-position:center;background-size:cover;opacity:0;filter:blur(76px) saturate(1.55) brightness(.72);transform:scale(1.18);transition:opacity 1.3s ease;will-change:opacity,transform}
+.musicGlow.visible{opacity:1}
+.artTheme #ambience:before{opacity:0}
+.artTheme #ambience:after{background:linear-gradient(160deg,#09090e30,#09090e78 65%,#09090eb5);z-index:2}
+.artTheme #ambience{background:#18181c}
+.artTheme .musicGlow.visible{animation:albumDrift 24s ease-in-out infinite alternate}
+@keyframes albumDrift{from{transform:scale(1.18) translate(-3%,1%) rotate(-5deg)}to{transform:scale(1.4) translate(4%,-3%) rotate(9deg)}}
+.artTheme #now{background:transparent}
+.artTheme #now .wash{background-image:none!important;filter:none;background:linear-gradient(180deg,#10101416,#10101460);inset:0}
+.artTheme .glass:not(dialog),.artTheme #player{background:linear-gradient(145deg,#ffffff17,#ffffff06),rgb(var(--song-rgb) / .12);border-color:#ffffff20;box-shadow:inset 0 1px #ffffff30,0 8px 30px #0002}
+.artTheme #modal.glass{background:linear-gradient(145deg,rgb(var(--song-rgb) / .45),rgb(var(--song-rgb2) / .28)),#17171ee0}
+.artTheme .hero.albumHero,.artTheme .dailyCard,.artTheme #duckPanel{background-color:rgb(var(--song-rgb) / .28)}
+.artTheme .hero.albumHero:before{background:linear-gradient(90deg,rgb(var(--song-rgb) / .95),rgb(var(--song-rgb2) / .65) 38%,#11111618)}
+.artTheme .dailyCard,.artTheme #duckPanel{background-image:linear-gradient(120deg,#ffffff12,#ffffff04)}
+.artTheme .navlink.active{background:rgb(var(--song-rgb) / .35);color:#fff}
+.artTheme #lyrics .singing{text-shadow:0 0 28px #ffffff28}
+#player #play{background:transparent;color:#fff;box-shadow:none;border:0}
+#player #play .icon{width:28px;height:28px}
+#player .transports button{border-radius:9px}
+#player .transports button:hover{background:#ffffff12}
+#player .transports :is(.i-play,.i-pause,.i-prev,.i-next){fill:currentColor}
+#player #play .spinner{border-color:#ffffff35;border-top-color:white}
+#player input[type=range]{background-size:100% 3px}
+#player input[type=range]::-webkit-slider-thumb{width:8px;height:8px}
+#player input[type=range]::-moz-range-thumb{width:8px;height:8px}
+#player .timeline time{color:#ffffff9e;font-variant-numeric:tabular-nums}
+#player #qualityButton,#player #downloadCurrent{background:transparent;border-color:transparent}
+body.expanded #player{background:none!important;box-shadow:none!important;border:0}
+body.expanded #player .controls,body.expanded #now:not(.showArt) #ltools{background:linear-gradient(110deg,#ffffff12,#ffffff06);border-color:#ffffff24}
+body.expanded #player #play .icon{width:19px;height:19px}
+body.expanded #player #seek{height:16px}
+@media(min-width:801px){
+ body:not(.expanded) .app{grid-template-rows:minmax(0,1fr) 76px}
+ body:not(.expanded) #player{border-radius:22px;gap:14px;padding:0 20px}
+ body:not(.expanded) #art{width:48px;height:48px;border-radius:8px}
+ body:not(.expanded) #player .controls{gap:1px}
+ body:not(.expanded) #player .transports{gap:clamp(8px,1.4vw,22px)}
+ body:not(.expanded) #player .transports button{height:31px;width:30px}
+ body:not(.expanded) #player #play{width:36px;height:36px}
+ body:not(.expanded) #player .transports :is(.i-prev,.i-next){width:22px;height:22px}
+}
+@media(prefers-reduced-motion:reduce){.artTheme .musicGlow.visible{animation:none}.musicGlow{transition:none}}
+.artTheme body.contrast #ambience .musicGlow{opacity:.18;animation:none}
+.artTheme body.contrast .glass:not(dialog),.artTheme body.contrast #modal.glass{background:#25252b}
