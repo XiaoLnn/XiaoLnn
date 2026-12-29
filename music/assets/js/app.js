@@ -2303,7 +2303,7 @@ function settings() {
         document.body.classList.contains('contrast') ? '恢复透明效果' : '减少透明效果',
         '',
       ) +
-      '</div><p>收藏、历史和歌单保存在当前浏览器中。更换设备前请导出备份。</p><small>Nie Music · 5.0</small>',
+      '<a class="settingsAuthor" href="https://xiaolnne.shop/" target="_blank" rel="noopener noreferrer">关于作者 <span aria-hidden="true">↗</span></a></div><p>收藏、历史和歌单保存在当前浏览器中。更换设备前请导出备份。</p><small>Nie Music · 5.0</small>',
   )
 }
 function searchUI() {
