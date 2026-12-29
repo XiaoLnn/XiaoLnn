@@ -1481,3 +1481,48 @@ dialog.glass {
 .albumMosaic.mosaic2,.albumMosaic.mosaic3,.albumMosaic.mosaic4{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
 #qualityButton{flex:none;font-size:10px;font-weight:700;letter-spacing:.03em;width:32px;height:28px;border-radius:10px;border:1px solid #ffffff35;background:#ffffff14;display:inline-flex;align-items:center;justify-content:center}
 @media(max-width:680px){#qualityButton{width:25px;font-size:9px;height:24px}.current{gap:4px}}
+
+/* Compact floating sheets */
+#modal.glass {
+  box-sizing:border-box; position:fixed; inset:0; margin:auto;
+  width:min(390px,calc(100vw - 42px)); height:fit-content;
+  max-height:76vh; max-height:min(620px,76dvh);
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  padding:clamp(16px,4.6vw,22px); border-radius:30px;
+  border:1px solid #ffffff38; color:#fff;
+  background:radial-gradient(100% 65% at 0 0,#b0c7ff30,transparent),
+    linear-gradient(145deg,#343550dc,#181829e8);
+  box-shadow:inset 0 1px 1px #ffffff50,inset 0 -1px 1px #ffffff12,0 24px 64px #09091e70;
+  backdrop-filter:blur(30px) saturate(160%);-webkit-backdrop-filter:blur(30px) saturate(160%);
+}
+#modal::backdrop {background:#09081763;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+#modal .modalTitle {display:flex;align-items:center;margin:0 0 14px}
+#modal .modalTitle h2 {font-size:18px;line-height:1.3;margin:0}
+#modal .modalTitle button {flex:none;background:#ffffff12;border:1px solid #ffffff19}
+#modal .menu {gap:5px}
+#modal .menu > button {min-height:43px;border:1px solid #ffffff0b;background:#ffffff0a;border-radius:15px;padding:10px 13px;font-size:14px}
+#modal .menu > button:hover,#modal .soundTile:hover {background-color:#ffffff17}
+#modal .soundSong {display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.soundSong img {width:48px;height:48px;object-fit:cover;border-radius:13px;box-shadow:0 5px 14px #0003}
+.soundSong div {min-width:0}
+.soundSong strong,.soundSong small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.soundSong strong {font-size:15px}
+.soundSong small {font-size:12px;color:#dad9ef;margin-top:4px}
+.soundGrid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+#modal .soundTile {display:grid;text-align:left;justify-items:start;justify-content:start;gap:5px;position:relative;
+  background:#ffffff0c;border:1px solid #ffffff18;border-radius:17px;padding:12px;transition:background .18s}
+.soundTile:only-child {grid-column:1/-1;width:100%}
+.soundTile small {font-size:10px;letter-spacing:.09em;color:#cccbe0}
+.soundTile strong {font-size:15px}
+.soundTile svg {position:absolute;top:10px;right:10px;width:15px;height:15px;opacity:0}
+#modal .soundTile[aria-pressed=true] {border-color:#ffc6dd9e;background:linear-gradient(115deg,#ff8ba836,#b69dff29);box-shadow:inset 0 1px #fff2}
+.soundTile[aria-pressed=true] svg {opacity:1;color:#ffcadb}
+.soundTile[aria-pressed=true] small {color:#ffd2e3}
+#modal .soundNote {color:#d2d1e3;font-size:12px;line-height:1.5;text-align:center;margin:13px 0 0}
+#modal .soundSave {width:100%;margin-top:13px;min-height:45px;border-radius:24px;display:flex;align-items:center;justify-content:center;gap:8px;color:#31172c;background:linear-gradient(110deg,#ffd0da,#e1d6ff);font-weight:650}
+#modal .soundSave svg {width:18px;height:18px}
+#modal button:focus-visible {outline:2px solid #ffe4f0;outline-offset:1px}
+@media(prefers-reduced-motion:no-preference){
+  #modal[open] {animation:floatSheet .22s ease-out}
+  @keyframes floatSheet {from{opacity:0;transform:translateY(9px) scale(.97)}to{opacity:1;transform:none}}
+}
