@@ -262,7 +262,26 @@ let queues = mixes[0].order.map((i) => selection[i]),
   isPreview = false
 const audio = $('audio'),
   favorites = (t) => lib.favorites.some((s) => key(t) === key(s))
-let qualityPreference = read('nie-quality-preference', 'auto')
+let lockLines=[], lockIndex=-1, positionStamp=0
+function syncSession(media, time, duration) {
+  const session=navigator.mediaSession
+  if (!session) return
+  if (duration>0 && Number.isFinite(duration) && (Date.now()-positionStamp>1000 || media.paused)) {
+    positionStamp=Date.now()
+    try { session.setPositionState?.({duration,position:Math.min(duration,Math.max(time,0)),playbackRate:media.playbackRate}) } catch {}
+  }
+  if (!duckSession && session.metadata && lockLines.length) {
+    const i=lockLines.findLastIndex(l=>l.time<=time)
+    if (i!==lockIndex) {
+      lockIndex=i
+      const line=lockLines[i]?.text
+      try {session.metadata.artist=line ? current.artist+' · '+line : current.artist} catch {}
+    }
+  }
+}
+try { if (navigator.audioSession) navigator.audioSession.type='playback' } catch {}
+document.addEventListener('visibilitychange',()=>{positionStamp=0;lockIndex=-1;progress()})
+
 let currentComment = current,
   comments = [],
   chartCache = {},
@@ -444,7 +463,7 @@ async function loadPopularPlaylist(token) {
     if (token !== drawToken || !live?.tracks?.length || (live.offline && saved)) return
     if (saved && live.tracks.length < saved.tracks.length) return
     hotCache.set(p.id, live)
-    if (!saved || (playID === before && $('scroll').scrollTop < 30 && !$('modal').open)) draw(live)
+    if (!saved || !autoplay || playID===before) draw(live)
   } catch (e) {
     if (token === drawToken && !saved) status(e.message, true)
   }
@@ -510,6 +529,8 @@ function go(p, opts = {}) {
   renderPage()
 }
 function renderPage() {
+  visibleRows=40
+  bottom.disconnect()
   const token = ++drawToken
   viewController?.abort()
   viewController = new AbortController()
@@ -774,7 +795,40 @@ function status(message, retry = false) {
   $('tracks').innerHTML =
     '<div class="empty">' + escape(message) + (retry ? action('refresh', 'refresh', '重试') : '') + '</div>'
 }
+let visibleRows = 40
+const bottom = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting && e.target.isConnected) {
+    bottom.unobserve(e.target)
+    e.target.click()
+  }
+}, {root:$('scroll'),rootMargin:'0px 0px 180px'})
+function watchMore(box, run) {
+  box.insertAdjacentHTML('beforeend',action('moreRows','plus','加载更多','pill loadMore'))
+  const b=box.lastElementChild
+  b.onclick=async e=>{
+    e.stopPropagation()
+    if (b.disabled) return
+    b.disabled=true
+    try { await run() } catch {
+      b.disabled=false
+      b.textContent='加载失败，点击重试'
+    }
+  }
+  bottom.observe(b)
+}
+async function nextChart(result) {
+  const token=drawToken, ck=tab+chartTab, next=(result.page || 1)+1
+  const data=await api('chart',{source:tab,tab:chartTab,page:next},viewController.signal)
+  if (token!==drawToken || chartCache[ck]!==result) return
+  const items=unique([...result.tracks,...data.tracks])
+  result.more=next<50 && data.more && items.length>result.tracks.length
+  result.page=next
+  result.tracks=items
+  visibleRows+=40
+  showTracks(items)
+}
 function showTracks(tracks, options = {}) {
+  bottom.disconnect()
   activeList = tracks
   const box = $('tracks')
   if (!tracks.length) {
@@ -786,7 +840,7 @@ function showTracks(tracks, options = {}) {
     '<div class="songgrid ' +
     (isHome ? 'duo' : '') +
     '">' +
-    tracks
+    tracks.slice(0,visibleRows)
       .map((t, i) => {
         const playing = !duckSession && key(current) === key(t),
           liked = favorites(t)
@@ -825,6 +879,14 @@ function showTracks(tracks, options = {}) {
       })
       .join('') +
     '</div>'
+  if (tracks.length>visibleRows) watchMore(box,()=>{
+    visibleRows+=40
+    const info=box.querySelector('.searchinfo')
+    showTracks(tracks,options)
+    if (info) box.prepend(info)
+  })
+  else if (page==='chart' && chartCache[tab+chartTab]?.more) watchMore(box,()=>nextChart(chartCache[tab+chartTab]))
+  else if (page==='search' && options.more) watchMore(box,()=>loadSearch(drawToken,true))
 }
 async function loadChart(token, force = false) {
   const source = tab,
@@ -846,7 +908,7 @@ async function loadChart(token, force = false) {
     const result = await api('chart', { source, tab: which }, viewController.signal)
     if (token !== drawToken || !result?.tracks?.length) return
     chartCache[ck] = result
-    if (!saved || (!result.offline && playID === before && $('scroll').scrollTop < 30 && !$('modal').open))
+    if (!saved || (!result.offline && (page==='chart' || playID === before)))
       draw(result)
   } catch (e) {
     if (token === drawToken && !saved) status(e.message, true)
@@ -856,6 +918,7 @@ let localResults = {}
 async function loadSearch(token, extra = false) {
   if (!extra) localResults = {}
   const sources = tab === 'all' ? Object.keys(primary) : [tab]
+  const previous=extra ? activeList.slice() : []
   const pending = sources.filter((s) => !extra || more[s])
   const redraw = () => {
     if (token !== drawToken) return
@@ -873,7 +936,7 @@ async function loadSearch(token, extra = false) {
     ]
       .filter(Boolean)
       .join(' · ')
-    if (flat.length) showTracks(flat)
+    if (flat.length) showTracks(extra?unique([...previous,...flat]):flat,{more:!pending.length && sources.some(s=>more[s] && !errors[s])})
     else if (pending.length) status('正在搜索…')
     else if (failed.length) status(errors[failed[0]], true)
     else if (sources.some((s) => localResults[s]))
@@ -887,8 +950,6 @@ async function loadSearch(token, extra = false) {
           (failed.length ? btn('refresh', 'refresh', '重新搜索') : '') +
           '</div>',
       )
-      if (!pending.length && sources.some((s) => more[s]))
-        $('tracks').insertAdjacentHTML('beforeend', action('loadMore', 'plus', '加载更多', 'pill loadMore'))
     }
   }
   redraw()
@@ -904,9 +965,10 @@ async function loadSearch(token, extra = false) {
         )
         if (token !== drawToken) return
         delete errors[source]
+        const prior=results[source]?.length || 0
         results[source] = unique([...(results[source] || []), ...data.tracks])
         pages[source] = page
-        more[source] = data.more && page < 50
+        more[source] = data.more && page < 50 && results[source].length>prior
         localResults[source] = data.offline
         limited[source] = data.limited
       } catch (e) {
@@ -1033,6 +1095,7 @@ function updateTrack() {
     b.setAttribute('aria-label', b.title)
   })
   if ('mediaSession' in navigator && window.MediaMetadata) {
+    lockIndex=-1
     navigator.mediaSession.metadata = new MediaMetadata({
       title: current.title,
       artist: current.artist,
@@ -1064,6 +1127,7 @@ function progress() {
   const media = activeMedia(),
     duration = Number.isFinite(media.duration) ? media.duration : duckSession ? 0 : current.duration || 0,
     time = media.currentTime || 0
+  syncSession(media,time,duration)
   $('length').textContent = clock(duration)
   $('elapsed').textContent = clock(time)
   $('seek').value = duration ? (time / duration) * 1000 : 0
@@ -1136,20 +1200,40 @@ function stopLoad() {
   audio.load()
   updateControls()
 }
-function qualityMenu() {
-  modal('音质选择', '<p>当前音源：' + escape(quality || '尚未获取') + '</p><p>接口未提供多档音质时，将明确提示，不会把普通音质标成无损。</p><div class="menu">' +
-    [['auto','自动 · 使用可用音源'],['high','高音质优先 · 320 kbps'],['lossless','无损优先 · FLAC']].map(([v,label]) => action('setQuality','check',label + (qualityPreference===v?' ✓':''),'','data-quality="'+v+'"')).join('') + '</div>')
+const levels = {
+  netease: [['jymaster','超清母带'],['hires','Hi-Res'],['lossless','无损'],['exhigh','极高'],['higher','较高'],['standard','标准'],['jyeffect','高清环绕声'],['sky','沉浸环绕声'],['dolby','杜比']],
+  qq: [['master','臻品母带'],['hires','Hi-Res'],['sq','无损'],['hq','高品质']]
 }
-function qualityNotice(data) {
-  if (qualityPreference === 'auto') return
-  const label = String(data.quality || '')
-  const lossless = /flac|lossless|无损/i.test(label) || (data.urls || []).some(u=>/\.flac(?:[?&#]|$)/i.test(u))
-  const high = lossless || Number(label.match(/(\d+)\s*kbps/i)?.[1] || 0)>=320
-  if (!(qualityPreference==='lossless'?lossless:high)) toast('当前接口未提供所选音质，使用原始可用音源')
+const preference = s => read('quality-'+s, s==='netease'?'hires':'hq')
+let downloadSong
+function qualityMenu(t = current, download = false) {
+  if (duckSession) return toast('唱鸭仅提供原始流')
+  const choices = levels[t.source]
+  if (!choices && !download) return toast('该平台仅提供默认音质')
+  if (download) downloadSong = t
+  const entries = download ? [['best','最高可用 · 默认'], ...(choices || [])] : choices
+  modal(download?'下载歌曲':'播放音质',
+    '<p>'+escape(t.title)+' · '+escape(providers[t.source])+'</p><p>'+
+    (download?'文件名为歌名 - 歌手。MP3、FLAC 尝试写入歌词和封面。':'当前音源 '+escape(quality || '未知')+' · 实际音质以平台返回为准')+
+    '</p><div class="menu">'+entries.map(([v,label],i)=>action(download?'saveAudio':'setQuality',download?'down':'check',
+      label+((download?i===0:preference(t.source)===v)?' ✓':''),'','data-quality="'+v+'" data-source="'+t.source+'"')).join('')+'</div>')
+}
+async function changeQuality(source, value) {
+  closeModal()
+  pin('quality-'+source,value)
+  if (duckSession || current.source!==source || !audio.src || isBusy) return toast('下次播放时使用所选音质')
+  const time = audio.currentTime, paused = audio.paused, wasRadio = radio
+  const job = playAt(queues,index,null,0,{time,paused})
+  const id = playID
+  await job
+  if (playID!==id || !audio.src) return
+  radioState(wasRadio)
+
 }
 function mediaParams(t) {
   return {
     source: t.source,
+    ...(levels[t.source] ? {yz:preference(t.source)} : {}),
     id: t.id,
     ...(t.source === 'qq' ? { mid: t.id } : {}),
     title: t.title,
@@ -1207,7 +1291,7 @@ function radarRetry(attempt, reason = '雷达暂时没有可播放的歌曲') {
 function playCollection(list, start = 0) {
   return playAt(list, start, null, Math.min(5, list.length - 1))
 }
-async function playAt(list, i = 0, payload = null, skip = 0) {
+async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   if (!list?.[i]) return toast('请先选择一首歌曲')
   stopLoad()
   radioState(!!payload)
@@ -1218,6 +1302,8 @@ async function playAt(list, i = 0, payload = null, skip = 0) {
   queues = list.slice()
   index = i
   current = queues[i]
+  lockLines=[]
+  lockIndex=-1
   quality = ''
   isPreview = false
   isBusy = true
@@ -1249,7 +1335,15 @@ async function playAt(list, i = 0, payload = null, skip = 0) {
         if (!alive()) return
       }
       quality = data.quality || ''
-      qualityNotice(data)
+      lockIndex=-1
+      lockLines=parseLRC(data.lrc || "")
+      if (!lockLines.length && navigator.mediaSession) {
+        api('lyrics', mediaParams(current), controller.signal).then(d => {
+          if (!alive() || lockLines.length) return
+          lockLines = parseLRC(d.lrc)
+          lockIndex = -1
+        }).catch(()=>{})
+      }
       isPreview = !!data.preview
       viaSource = data.source && data.source !== sourceTrack.source ? data.source : ''
       if (!current.cover && data.cover) current.cover = data.cover
@@ -1258,7 +1352,11 @@ async function playAt(list, i = 0, payload = null, skip = 0) {
       updateTrack()
       if ($('nowMeta')) $('nowMeta').textContent = trackMeta()
       if (data.lrc && isNow()) loadLyrics()
+      if (resume) audio.addEventListener('loadedmetadata',()=>{
+        if (alive() && resume.time<audio.duration) audio.currentTime=resume.time
+      },{once:true,signal:controller.signal})
       const result = await startMedia(audio, data.urls, alive)
+      if (alive() && resume?.paused) audio.pause()
       if (!alive()) return
       if (result === 'failed') continue
       isBusy = false
@@ -1669,30 +1767,104 @@ function addTracks(i, tracks) {
   if ((page === 'list' && i === listIndex) || page === 'library') renderPage()
   toast(p.tracks.length === before ? '歌曲已在歌单中' : '已加入「' + p.name + '」')
 }
-async function downloadTrack(t) {
+async function tagged(blob, ext, t, data) {
+  if (!['mp3','flac'].includes(ext)) return blob
+  const encoder = new TextEncoder(), str = s=>encoder.encode(s || '')
+  const num = n=>new Uint8Array([n>>>24,n>>>16,n>>>8,n])
+  const byte = n=>new Uint8Array([n])
+  const sync = n=>new Uint8Array([n>>>21,(n>>>14)&127,(n>>>7)&127,n&127])
+  const readBytes = async (a,n)=>new Uint8Array(await blob.slice(a,a+n).arrayBuffer())
+  const header = await readBytes(0,10)
+  let lyrics = data.lrc, pic, mime
+  await Promise.allSettled([
+    !lyrics && api('lyrics',mediaParams(t),deadline(6000)).then(x=>{ lyrics=x.lrc }),
+    (async()=>{
+      const cover=data.cover || t.cover
+      if (!cover) return
+      const urls=[cover]
+      if (bridge) {
+        const proxy=new URL('music',bridge)
+        proxy.search=new URLSearchParams({action:'art',u:cover})
+        urls.push(proxy.href)
+      }
+      for (const url of urls) {
+        try {
+          const r=await fetch(url,{signal:deadline(4000)})
+          if (!r.ok) continue
+          const b=await r.blob()
+          if (!b.size || b.size>4000000 || !/^image\/(png|jpeg)$/.test(b.type)) continue
+          pic=b
+          mime=b.type
+          break
+        } catch {}
+      }
+    })()
+  ])
+  if (ext==='mp3') {
+    const frame=(key,...parts)=>{
+      const body=new Blob(parts)
+      return new Blob([key,sync(body.size),byte(0),byte(0),body])
+    }
+    const frames=[frame('TIT2',byte(3),str(t.title)),frame('TPE1',byte(3),str(t.artist))]
+    if (t.album) frames.push(frame('TALB',byte(3),str(t.album)))
+    if (lyrics) frames.push(frame('USLT',byte(3),'und',byte(0),str(lyrics)))
+    if (pic) frames.push(frame('APIC',byte(3),mime,byte(0),byte(3),byte(0),pic))
+    const body=new Blob(frames)
+    const hasID=String.fromCharCode(...header.slice(0,3))==='ID3'
+    if (!hasID && !(header[0]===255 && (header[1]&224)===224)) return blob
+    const start=hasID?10+header.slice(6).reduce((v,b)=>v*128+b,0)+(header[3]===4 && header[5]&16?10:0):0
+    if (start>=blob.size) return blob
+    return new Blob(['ID3',byte(4),byte(0),byte(0),sync(body.size),body,blob.slice(start)],{type:blob.type})
+  }
+  if (String.fromCharCode(...header.slice(0,4))!=='fLaC') return blob
+  const blocks=[]
+  let pos=4
+  for (;;) {
+    const h=await readBytes(pos,4)
+    const size=h[1]*65536+h[2]*256+h[3], type=h[0]&127
+    if (h.length!==4 || pos+size+4>=blob.size || blocks.length>256) return blob
+    if (type!==4 && !(type===6 && pic)) blocks.push(byte(type),blob.slice(pos+1,pos+4+size))
+    pos+=size+4
+    if (h[0]&128) break
+  }
+  if (pic) {
+    const image=new Blob([num(3),num(mime.length),mime,new Uint8Array(20),num(pic.size),pic])
+    blocks.push(byte(6),num(image.size).slice(1),image)
+  }
+  const field=b=>[num(b.length).reverse(),b]
+  const values=Object.entries({TITLE:t.title,ARTIST:t.artist,ALBUM:t.album,LYRICS:lyrics}).filter(([,v])=>v)
+  const comments=new Blob([...field(str('Nie Music')),num(values.length).reverse(),...values.flatMap(([k,v])=>field(str(k+'='+v)))])
+  return new Blob(['fLaC',...blocks,byte(132),num(comments.size).slice(1),comments,blob.slice(pos)],{type:blob.type})
+}
+async function downloadTrack(t, choice) {
   if (!t || !providers[t.source]) return toast('当前没有可下载的歌曲')
   if (document.body.classList.contains('duckActive')) return toast('请先返回音乐播放')
   toast('正在查找可下载音源…')
   try {
-    const data = await api('play', mediaParams(t))
-    if (data.preview || !data.urls?.length) return toast('该歌曲没有完整可用音源')
-    for (const url of candidates(data.urls)) {
-      try {
-        const response = await fetch(url, { signal: deadline(60000) })
-        if (!response.ok || response.status === 206) continue
-        const blob = await response.blob()
-        if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) continue
-        const ext = /mpeg|mp3/i.test(blob.type) ? 'mp3' : /flac/i.test(blob.type) ? 'flac' : /wav/i.test(blob.type) ? 'wav' : /ogg/i.test(blob.type) ? 'ogg' : /mp4|aac|m4a/i.test(blob.type) ? 'm4a' : (new URL(data.urls[0]).pathname.match(/\.(mp3|m4a|flac|wav|ogg|aac)$/i)?.[1] || 'audio')
-        const object = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = object
-        a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
-        document.body.append(a)
-        a.click()
-        a.remove()
-        setTimeout(() => URL.revokeObjectURL(object), 60000)
-        return toast('已发起下载')
-      } catch {}
+    const list=levels[t.source]
+    const options=choice==='best' && list ? list.slice(0,t.source==='qq'?4:6).map(x=>x[0]) : [choice]
+    for (const yz of options) {
+      const data=await api('play',{...mediaParams(t),yz,download:'1'}).catch(()=>null)
+      if (!data?.urls?.length || data.preview || data.source!==t.source) continue
+      for (const url of candidates(data.urls)) {
+        try {
+          const response = await fetch(url, { signal: deadline(60000) })
+          if (!response.ok || response.status === 206) continue
+          const blob = await response.blob()
+          if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) continue
+          const ext = /mpeg|mp3/i.test(blob.type) ? 'mp3' : /flac/i.test(blob.type) ? 'flac' : /wav/i.test(blob.type) ? 'wav' : /ogg/i.test(blob.type) ? 'ogg' : /mp4|m4a/i.test(blob.type) ? 'm4a' : /aac/i.test(blob.type) ? 'aac' : (new URL(data.urls[0]).pathname.match(/\.(mp3|m4a|flac|wav|ogg|aac)$/i)?.[1] || 'audio')
+          const output=await tagged(blob,ext,t,data).catch(()=>blob)
+          const object = URL.createObjectURL(output)
+          const a = document.createElement('a')
+          a.href = object
+          a.download = (t.title + ' - ' + t.artist).replace(/[\\/:*?"<>|]/g, '_') + '.' + ext
+          document.body.append(a)
+          a.click()
+          a.remove()
+          setTimeout(() => URL.revokeObjectURL(object), 60000)
+          return toast('已发起下载 '+(data.quality || ''))
+        } catch {}
+      }
     }
     toast('音源不支持下载，请在原平台获取')
   } catch (e) { toast(e.message || '下载失败') }
@@ -1934,9 +2106,10 @@ document.addEventListener('click', async (e) => {
   if (a === 'hideDuck') return foldDuck(true)
   if (a === 'exitDuck') return stopDuck(true)
   if (a === 'quality') return qualityMenu()
-  if (a === 'setQuality') { qualityPreference = d.quality; pin('nie-quality-preference',qualityPreference); closeModal(); toast('已保存音质偏好；实际音质取决于接口'); return }
-  if (a === 'downloadCurrent') return downloadTrack(current)
-  if (a === 'downloadSelected') { const t = selectedSong; closeModal(); return downloadTrack(t) }
+  if (a === 'setQuality') return changeQuality(d.source,d.quality)
+  if (a === 'saveAudio') {closeModal();return downloadTrack(downloadSong,d.quality)}
+  if (a === 'downloadCurrent') return qualityMenu(current,true)
+  if (a === 'downloadSelected') {closeModal();return qualityMenu(selectedSong,true)}
   if (a === 'duck') return singDuck()
   if (a === 'radar') return playRadar()
   if (d.page) return go(d.page)
@@ -2384,6 +2557,19 @@ function bindClip(s, clip) {
   }
   return media
 }
+const recentClips=[]
+const clipKey=c=>{
+  const u=new URL(c.url)
+  return u.pathname==='/' ? u.origin+u.search : u.pathname
+}
+async function freshDuck(signal) {
+  for (let attempt=0;attempt<4;attempt++) {
+    const next=await api('duck',{nonce:crypto.randomUUID()},signal)
+    if (signal.aborted) return
+    const clips=next.clips?.length?next.clips:[next]
+    if (!clips.some(c=>recentClips.includes(clipKey(c)))) return next
+  }
+}
 async function singDuck(retry = 0, folded = false) {
   const resume = duckSession?.resume ?? (!audio.paused && !isBusy)
   if (duckSession) stopDuck(false)
@@ -2417,8 +2603,9 @@ async function singDuck(retry = 0, folded = false) {
     toast(e?.message || '唱鸭媒体已失效，点击随机唱鸭可再换一段')
   }
   try {
-    const data = await api('duck', {}, s.controller.signal)
+    const data=await freshDuck(s.controller.signal)
     if (!alive()) return
+    if (!data) {stopDuck(true);return toast('唱鸭暂时只返回重复内容，请稍后再试')}
     s.data = data
     for (const clip of data.clips?.length ? data.clips : [data]) {
       if (!alive()) return
@@ -2429,6 +2616,8 @@ async function singDuck(retry = 0, folded = false) {
         releaseClip(media)
         continue
       }
+      recentClips.unshift(...(data.clips?.length?data.clips:[data]).map(clipKey))
+      recentClips.splice(12)
       media.onerror = () => fail()
       isBusy = false
       updateControls()
