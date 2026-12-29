@@ -111,9 +111,9 @@ const bridge = (() => {
   }
 })()
 async function requestData(action, params, signal) {
-  if (action==='play' && params.source==='qq' && !params.alternate) {
+  if (bridge && action==='play' && params.source==='qq' && !params.alternate) {
     try {
-      const res=await fetch('https://noisy-surf-b563.1652939626-a36.workers.dev/public/qq',{
+      const res=await fetch(new URL('qq',bridge),{
         method:'POST', credentials:'omit', redirect:'error', cache:'no-store',
         signal:signal ? combineSignals([signal,deadline(15000)]) : deadline(15000),
         headers:{'Content-Type':'application/json'},
