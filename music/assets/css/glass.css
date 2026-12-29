@@ -1563,3 +1563,41 @@ body.expanded #player .revealControls{display:none}
 @media(hover:none){body.expanded #player .revealControls{display:inline-flex;align-items:center;justify-content:center;min-width:38px;min-height:38px;border-radius:50%;background:#ffffff16;color:inherit;font-size:18px}}
 @media(max-width:800px){.authorMobile{display:inline-flex} #now:not(.showArt) #ltools{bottom:calc(68px + env(safe-area-inset-bottom));right:12px} #now:not(.showArt) .lyricArea{padding-bottom:38px}}
 .contrast .glass:not(dialog){background:#25233d}
+
+/* Unified immersive bottom rail */
+#modal .settingsAuthor{display:flex;align-items:center;justify-content:space-between;min-height:43px;padding:10px 13px;border-radius:15px;border:1px solid #ffffff0b;background:#ffffff0a;color:inherit;text-decoration:none;font-size:14px}
+#modal .settingsAuthor:hover{background:#ffffff17}
+body.expanded{--rail-height:44px;--rail-bottom:calc(14px + env(safe-area-inset-bottom));--rail-bg:#ffffff0c;--rail-border:#ffffff20}
+body.expanded #player{left:16px;right:16px;bottom:var(--rail-bottom);width:auto;max-width:640px;margin-inline:auto}
+body.expanded:has(#now:not(.showArt) #ltools button) #player{right:340px}
+body.expanded #player .controls{display:flex;align-items:center;gap:0;min-height:var(--rail-height);border-radius:999px;background:var(--rail-bg);border:1px solid var(--rail-border);box-shadow:inset 0 1px #ffffff30;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);overflow:hidden;padding:0 10px}
+body.expanded #player .timeline{flex:1;min-width:0;width:auto;min-height:var(--rail-height);border:0;background:none;box-shadow:none;backdrop-filter:none;padding:0 4px;gap:8px}
+body.expanded #player .transports{position:static;transform:none;flex:0 0 auto;max-width:0;overflow:hidden;gap:5px;padding:0;margin:0;border:0;border-radius:0;background:none;box-shadow:none;backdrop-filter:none;opacity:0;visibility:hidden;transition:max-width .25s ease,opacity .2s ease,visibility .2s}
+body.expanded #player:is(:hover,:focus-within,.controlsOpen) .transports{max-width:220px;opacity:1;visibility:visible}
+body.expanded #player .transports button[data-act]{width:30px;height:32px;flex:none;background:transparent;border:0;box-shadow:none;color:inherit}
+body.expanded #player .transports #play{width:36px;height:36px}
+body.expanded #now:not(.showArt) #ltools{position:fixed;right:16px;bottom:var(--rail-bottom);height:var(--rail-height);min-height:var(--rail-height);box-sizing:border-box;display:flex;flex-wrap:nowrap;align-items:center;gap:3px;margin:0;padding:0 8px;border-radius:999px;background:var(--rail-bg);border:1px solid var(--rail-border);box-shadow:inset 0 1px #ffffff30;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+body.expanded #ltools button{width:32px;height:32px;border:0;background:transparent;flex:none}
+body.expanded #ltools button:hover,body.expanded #player .transports button:hover{background:#ffffff18;border-radius:50%}
+body.expanded #ltools small{font-size:10px;white-space:nowrap}
+@media(max-width:800px){
+ body.expanded{--rail-height:40px}
+ body.expanded #player{left:10px;right:10px}
+ body.expanded:has(#now:not(.showArt) #ltools button) #player{right:214px}
+ body.expanded #now:not(.showArt) #ltools{right:10px;padding:0 4px;gap:0}
+ body.expanded #ltools button{width:30px;height:30px}
+ body.expanded #ltools small{display:none}
+ body.expanded #player .controls{padding:0 5px}
+ body.expanded #player .timeline{gap:3px;padding:0}
+ body.expanded #player .timeline time{font-size:10px}
+ body.expanded #player .transports button[data-act]{width:26px}
+ body.expanded #player .transports button:is([data-act="shuffle"],[data-act="repeat"]){display:none}
+ body.expanded #player.controlsOpen .timeline time,body.expanded #player:focus-within .timeline time{display:none}
+ body.expanded #player .revealControls{min-width:24px;min-height:30px;font-size:14px}
+}
+@media(max-width:480px){
+ body.expanded:has(#now:not(.showArt) #ltools button) #player{right:10px;bottom:calc(var(--rail-bottom) + 48px)}
+ body.expanded #now:not(.showArt) #ltools{right:10px}
+ body.expanded #now{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+}
+@media(prefers-reduced-motion:reduce){body.expanded #player .transports{transition:none}}
