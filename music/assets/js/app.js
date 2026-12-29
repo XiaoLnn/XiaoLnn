@@ -1871,28 +1871,45 @@ async function tagged(blob, ext, t, data) {
   const sync = n=>new Uint8Array([n>>>21,(n>>>14)&127,(n>>>7)&127,n&127])
   const readBytes = async (a,n)=>new Uint8Array(await blob.slice(a,a+n).arrayBuffer())
   const header = await readBytes(0,10)
-  let lyrics = data.lrc, pic, mime
-  const tagTimeout=deadline(2000)
+  const lyricText = x => typeof x === 'string' ? x.trim() : typeof x?.lyric === 'string' ? x.lyric.trim() : ''
+  let lyrics = lyricText(data.lrc) || lyricText(data.lyrics), pic, mime, width=0, height=0
   await Promise.allSettled([
-    !lyrics && api('lyrics',mediaParams(t),tagTimeout).then(x=>{ lyrics=x.lrc }),
     (async()=>{
-      const cover=data.cover || t.cover
-      if (!cover) return
-      const urls=[cover]
-      if (bridge) {
-        const proxy=new URL('music',bridge)
-        proxy.search=new URLSearchParams({action:'art',u:cover})
-        urls.push(proxy.href)
+      if (lyrics) return
+      const x=await api('lyrics',mediaParams(t),deadline(12000))
+      lyrics=lyricText(x.lrc)||lyricText(x.lyrics)||lyricText(x.lyric)
+    })(),
+    (async()=>{
+      const urls=[]
+      for (const cover of [...new Set([data.cover,t.cover,imageFor(t,true)].filter(Boolean))]) {
+        const u=new URL(cover,location.href)
+        if (!['https:','http:'].includes(u.protocol)) continue
+        if (bridge && u.origin!==location.origin) {
+          const proxy=new URL('music',bridge)
+          proxy.search=new URLSearchParams({action:'art',u:u.href})
+          urls.push(proxy.href)
+        }
+        urls.push(u.href)
       }
+      const signal=deadline(15000)
       for (const url of urls) {
         try {
-          const r=await fetch(url,{signal:tagTimeout})
+          const r=await fetch(url,{signal:combineSignals([signal,deadline(4500)])})
           if (!r.ok) continue
           const b=await r.blob()
-          if (!b.size || b.size>4000000 || !/^image\/(png|jpeg)$/.test(b.type)) continue
-          pic=b
-          mime=b.type
-          break
+          if (!b.size || b.size>12000000) continue
+          const bitmap=await createImageBitmap(b)
+          try {
+            const scale=Math.min(1,1200/Math.max(bitmap.width,bitmap.height))
+            const canvas=document.createElement('canvas')
+            canvas.width=width=Math.max(1,Math.round(bitmap.width*scale))
+            canvas.height=height=Math.max(1,Math.round(bitmap.height*scale))
+            const ctx=canvas.getContext('2d')
+            ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height)
+            ctx.drawImage(bitmap,0,0,width,height)
+            pic=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.9))
+            if(pic?.size){mime='image/jpeg';break}
+          } finally {bitmap.close()}
         } catch {}
       }
     })()
@@ -1925,7 +1942,7 @@ async function tagged(blob, ext, t, data) {
     if (h[0]&128) break
   }
   if (pic) {
-    const image=new Blob([num(3),num(mime.length),mime,new Uint8Array(20),num(pic.size),pic])
+    const image=new Blob([num(3),num(mime.length),mime,num(0),num(width),num(height),num(24),num(0),num(pic.size),pic])
     blocks.push(byte(6),num(image.size).slice(1),image)
   }
   const field=b=>[num(b.length).reverse(),b]
@@ -2036,7 +2053,8 @@ async function prepareHeader(file,t,data){
     }
   }
   const raw=new Blob(head,{type})
-  const out=await tagged(raw,ext,t,data).catch(()=>raw)
+  const out=await tagged(raw,ext,t,data).catch(()=>{toast('标签写入失败，将保留原始音频');return raw})
+  if (!['mp3','flac'].includes(ext)) toast('当前格式暂不支持内嵌歌词和封面，将保留原始音频')
   file.size=file.total?file.total+out.size-raw.size:0
   file.first=new Uint8Array(await out.arrayBuffer())
   head.length=0
