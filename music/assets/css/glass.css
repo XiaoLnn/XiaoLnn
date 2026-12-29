@@ -1630,8 +1630,8 @@ body.expanded #ltools small{font-size:10px;white-space:nowrap}
 .artTheme #ambience{background:#18181c}
 .artTheme .musicGlow.visible{animation:albumDrift 24s ease-in-out infinite alternate}
 @keyframes albumDrift{from{transform:scale(1.18) translate(-3%,1%) rotate(-5deg)}to{transform:scale(1.4) translate(4%,-3%) rotate(9deg)}}
-.artTheme #now{background:transparent}
-.artTheme #now .wash{background-image:none!important;filter:none;background:linear-gradient(180deg,#10101416,#10101460);inset:0}
+.artTheme #now{background:#161821}
+
 .artTheme .glass:not(dialog),.artTheme #player{background:linear-gradient(145deg,#ffffff17,#ffffff06),rgb(var(--song-rgb) / .12);border-color:#ffffff20;box-shadow:inset 0 1px #ffffff30,0 8px 30px #0002}
 .artTheme #modal.glass{background:linear-gradient(145deg,rgb(var(--song-rgb) / .45),rgb(var(--song-rgb2) / .28)),#17171ee0}
 .artTheme .hero.albumHero,.artTheme .dailyCard,.artTheme #duckPanel{background-color:rgb(var(--song-rgb) / .28)}
@@ -1667,3 +1667,25 @@ body.expanded #player #seek{height:16px}
 @media(prefers-reduced-motion:reduce){.artTheme .musicGlow.visible{animation:none}.musicGlow{transition:none}}
 .artTheme body.contrast #ambience .musicGlow{opacity:.18;animation:none}
 .artTheme body.contrast .glass:not(dialog),.artTheme body.contrast #modal.glass{background:#25252b}
+
+/* V23: isolated artwork stage and single-row controls */
+body.expanded #now{isolation:isolate;background:#161821;position:fixed;inset:0;z-index:3}
+body.expanded #now .wash{z-index:-1;inset:-18%;filter:blur(76px) saturate(1.5) brightness(.68);animation:drift 24s ease-in-out infinite alternate}
+body.expanded #now:before{z-index:0;background:linear-gradient(180deg,#090b1018,#090b1066);pointer-events:none}
+body.expanded #player{z-index:5;padding:0;overflow:visible}
+body.expanded #player .controls{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;box-sizing:border-box;width:100%;height:var(--rail-height);min-height:0;gap:0;padding:0 12px;overflow:hidden}
+body.expanded #player .timeline{display:flex;flex-direction:row;align-items:center;flex:1 1 0;width:0;min-width:0;height:100%;min-height:0;padding:0;gap:8px}
+body.expanded #player .transports{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex:0 0 auto;height:100%;min-width:0;max-width:0;gap:3px;padding:0;overflow:hidden}
+body.expanded #player:is(:hover,:focus-within,.controlsOpen) .transports{max-width:190px;padding-right:9px;opacity:1;visibility:visible}
+body.expanded #player .timeline time{flex:0 0 auto;min-width:28px;line-height:1}
+body.expanded #player #seek{flex:1 1 0;width:0;min-width:0;height:16px;align-self:center}
+body:not(.expanded) #player .revealControls{display:none}
+@media(min-width:801px){
+ body.expanded{--rail-height:36px}
+ body.expanded #player{left:24px;right:24px;max-width:760px}
+ body.expanded:has(#now:not(.showArt) #ltools button) #player{right:300px}
+ body.expanded #now:not(.showArt) #ltools{right:24px;height:var(--rail-height)}
+}
+@media(max-width:800px){body.expanded #player .controls{padding:0 7px}body.expanded #player .timeline{gap:3px}}
+@media(prefers-reduced-motion:reduce){body.expanded #now .wash{animation:none}}
+body.expanded.contrast #now .wash{opacity:.2;animation:none}
