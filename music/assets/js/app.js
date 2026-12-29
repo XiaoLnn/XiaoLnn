@@ -547,7 +547,7 @@ function go(p, opts = {}) {
   }
   if (p === 'comment') {
     if (opts.track) currentComment = opts.track
-    else if (current.source === 'netease') currentComment = current
+    else currentComment = current
   }
   if (p !== 'search') {
     $('query').value = ''
@@ -1062,7 +1062,8 @@ async function loadSearch(token, extra = false) {
   )
 }
 async function loadComments(token) {
-  const t = currentComment
+  const original = currentComment
+  let t = original
   $('commentTop').innerHTML =
     '<section class="commenthead glass">' +
     cover(t) +
@@ -1072,11 +1073,13 @@ async function loadComments(token) {
     escape(t.artist) +
     '</p></div>' +
     btn('commentPlay', 'play', '播放歌曲', 'white round') +
-    action('changeComment', 'refresh', '换一首') +
+    action('changeComment', 'refresh', '刷新热评') +
     '</section>'
-  if (t.id.startsWith('lookup-')) {
-    status('该搜索结果未提供网易云歌曲 ID，换一首可查看热评')
-    return
+  if (t.source !== 'netease' || !/^\d+$/.test(t.id)) {
+    status('正在匹配当前歌曲的网易云热评…')
+    try { t = await matchingNet(original, viewController.signal) } catch { t = null }
+    if (token !== drawToken) return
+    if (!t || !/^\d+$/.test(t.id)) { status('未找到同名同歌手的网易云版本，暂无热评', true); return }
   }
   const saved = localSection('comments', 'netease', t.id)
   const draw = (d) => {
@@ -1434,6 +1437,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   queues = list.slice()
   index = i
   current = queues[i]
+  if(page==='comment' && key(currentComment)!==key(current)) { currentComment=current; renderPage() }
   lockLines=[]
   lockIndex=-1
   quality = ''
@@ -1731,11 +1735,11 @@ async function loadLyrics() {
     if (token === lyricID) $('lyrics').innerHTML = '歌词暂时不可用' + action('reloadLyric', 'refresh', '重试')
   }
 }
-async function matchingNet(t) {
+async function matchingNet(t, signal) {
   const data = await api('search', {
     source: 'netease',
     q: (t.title + ' ' + t.artist.split(/[,、/&]/)[0]).slice(0, 100),
-  })
+  }, signal)
   const eq = (s) => s.toLowerCase().replace(/\s/g, '')
   return data.tracks.find(
     (x) =>
@@ -2602,11 +2606,11 @@ document.addEventListener('click', async (e) => {
       loadSearch(drawToken, true)
       break
     case 'commentPlay':
-      playAt(unique([currentComment, ...selection]))
+      if(key(currentComment)===key(current)) { if(audio.paused && !isBusy) toggle() }
+      else playAt(unique([currentComment, ...selection]))
       break
     case 'changeComment':
-      currentComment =
-        selection[(selection.findIndex((t) => key(t) === key(currentComment)) + 1) % selection.length]
+      currentComment = current
       renderPage()
       break
     case 'settings':
