@@ -403,6 +403,18 @@ dialog.glass {
   font-size: 0.63em;
   opacity: 0.8;
 }
+#lyrics button small.cantoneseReading {
+  margin-top: .12em;
+  font-size: 1em;
+  font-weight: 400;
+  line-height: 1.32;
+  letter-spacing: normal;
+  text-align: center;
+  text-wrap: wrap;
+  word-break: normal;
+  overflow-wrap: normal;
+  opacity: 1;
+}
 #ltools {
   margin: 10px auto 0;
   gap: 5px;
