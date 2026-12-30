@@ -77,6 +77,8 @@ try {
 } catch {}
 function save(next = lib) {
   if (!pin(store, next)) {
+    try { localStorage.removeItem('nie-metadata-v1-lyrics') } catch {}
+    if (pin(store, next)) { lib = next; return true }
     toast('浏览器空间不足，请先导出备份')
     return false
   }
@@ -134,8 +136,9 @@ async function readSearch(response, preview) {
   }
   throw Error('搜索连接中断，请重试')
 }
+let qqUnavailableUntil = 0
 async function requestData(action, params, signal, preview) {
-  if (bridge && action==='play' && params.source==='qq' && !params.alternate) {
+  if (bridge && action==='play' && params.source==='qq' && !params.alternate && Date.now() >= qqUnavailableUntil) {
     try {
       const res=await fetch(new URL('qq',bridge),{
         method:'POST', credentials:'omit', redirect:'error', cache:'no-store',
@@ -143,6 +146,8 @@ async function requestData(action, params, signal, preview) {
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({mid:params.id,yz:params.yz})
       })
+      if (res.status === 503 && (await res.json()).stage === 'missing_cookie')
+        qqUnavailableUntil = Date.now() + 600000
       if (res.ok) {
         const data=await res.json()
         if (data.source==='qq' && data.urls?.length && !data.preview) return data
@@ -164,20 +169,25 @@ async function requestData(action, params, signal, preview) {
     })
   } catch (e) {
     if (signal?.aborted) throw e
-    throw Error('跨域代理连接失败，请检查 Netlify 地址及部署状态')
+    throw Error('跨域代理连接失败，请检查 接口地址及部署状态')
+  }
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get('Retry-After')) || 60
+    apiCooldown = Date.now() + Math.min(60, Math.max(1, seconds)) * 1000
+    throw Error('请求过于频繁，请稍后重试')
   }
   if (preview && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson'))
     return readSearch(response, preview)
   if (!response.headers.get('content-type')?.includes('application/json')) {
-    if (response.status === 401 || response.status === 403) throw Error('代理拒绝访问，请检查 Netlify 的 PAGES_ORIGIN 设置')
-    throw Error('代理没有返回 JSON，请检查 Netlify Functions 路由和部署日志')
+    if (response.status === 401 || response.status === 403) throw Error('代理拒绝访问，请检查 后台的 PAGES_ORIGIN 设置')
+    throw Error('代理没有返回 JSON，请检查 API 路由和部署日志')
   }
   const data = await response.json()
   if (!response.ok || data.error) throw Error(data.error || '接口没有返回数据')
   return data
 }
 function candidates(urls) {
-  const options = []
+  const options = [], proxies = []
   for (const address of urls || []) {
     let direct
     try {
@@ -190,10 +200,10 @@ function candidates(urls) {
     if (bridge) {
       const stream = new URL('media', bridge)
       stream.searchParams.set('u', direct.href)
-      options.push(stream.href)
+      proxies.push(stream.href)
     }
   }
-  return [...new Set(options)]
+  return [...new Set([...options, ...proxies])]
 }
 async function startMedia(media, urls, alive) {
   const list = candidates(urls)
@@ -223,7 +233,114 @@ async function startMedia(media, urls, alive) {
   }
   return 'failed'
 }
+// Store metadata only. Keep search history in this tab and expire lyrics after a day.
+const metadataTTL = { search: 600000, lyrics: 86400000, popular: 1800000, chart: 600000, playlist: 600000 }
+const pendingRequests = new Map()
+const memoryCache = new Map()
+function metadataKey(action, params) {
+  const query = new URLSearchParams(params)
+  query.delete('refresh')
+  query.sort()
+  return JSON.stringify([bridge?.href, action, query.toString()])
+}
+function cachedMetadata(action, key, value) {
+  const bucket = 'nie-metadata-v1-' + action
+  const now = Date.now()
+  if (!value) {
+    const hit = memoryCache.get(key)
+    if (hit?.until > now) return JSON.parse(hit.json)
+    memoryCache.delete(key)
+  }
+  const remember = entry => {
+    if (memoryCache.size >= 96) memoryCache.delete(memoryCache.keys().next().value)
+    memoryCache.set(key, entry)
+  }
+  const entry = value && { key, until: now + metadataTTL[action], json: JSON.stringify(value) }
+  if (entry) {
+    if (entry.json.length > 120000 || key.length > 1500) return
+    remember(entry)
+  }
+  try {
+    const storage = action === 'lyrics' ? localStorage : sessionStorage
+    const rows = JSON.parse(storage.getItem(bucket) || '[]').filter(row => row.until > now)
+    if (!entry) {
+      const hit = rows.find(row => row.key === key)
+      if (hit) {
+        const result = JSON.parse(hit.json)
+        remember(hit)
+        return result
+      }
+      return
+    }
+    let size = 0
+    const keep = []
+    for (const row of [entry, ...rows]) {
+      if (row !== entry && row.key === key) continue
+      size += row.key.length + row.json.length
+      if (keep.length >= 32 || size > 300000) break
+      keep.push(row)
+    }
+    storage.setItem(bucket, JSON.stringify(keep))
+  } catch { /* Private browsing or full storage: keep the in-memory cache. */ }
+}
+function cacheable(action, params, data) {
+  if (!data || data.offline || data.limited || data.partial || data.error) return false
+  if (action === 'lyrics') return !!data.lrc?.trim()
+  if (action === 'popular') return data.playlists?.length >= 3
+  if (action === 'search' && !params.mid && data.tracks?.length <= 2) return false
+  return data.tracks?.length > 0 && !data.tracks.some(t => t.urls || t.url || t.playUrl)
+}
+let apiCooldown = 0
 async function api(action, params, signal, preview) {
+  if (signal?.aborted) throw signal.reason || new DOMException('Cancelled','AbortError')
+  const ttl = metadataTTL[action]
+  // User-supplied playlist links and time-sensitive media never enter storage.
+  const persist = ttl && !params.link
+  const key = metadataKey(action, params)
+  if (persist && !params.refresh) {
+    const hit = cachedMetadata(action, key)
+    if (hit) return hit
+  }
+  if (Date.now() < apiCooldown) throw Error('请求过于频繁，请稍后重试')
+  if (!ttl && !['comments','play'].includes(action)) return fetchData(action, params, signal, preview)
+  let job = pendingRequests.get(key)
+  if (!job) {
+    const controller = new AbortController()
+    job = { controller, listeners: new Set() }
+    pendingRequests.set(key, job)
+    const notify = tracks => {
+      for (const listener of job.listeners) listener.preview?.(tracks)
+    }
+    job.promise = fetchData(action, params, controller.signal, preview ? notify : null)
+      .then(data => {
+        if (!controller.signal.aborted && persist && cacheable(action, params, data))
+          cachedMetadata(action, key, data)
+        return data
+      }).finally(() => {
+        if (pendingRequests.get(key) === job) pendingRequests.delete(key)
+      })
+  }
+  // Cancelling one view must not cancel a request still used by another view.
+  return new Promise((resolve, reject) => {
+    const listener = { preview }
+    job.listeners.add(listener)
+    const detach = () => {
+      signal?.removeEventListener('abort', abort)
+      job.listeners.delete(listener)
+    }
+    function abort() {
+      detach()
+      reject(signal.reason)
+      if (!job.listeners.size) {
+        if (pendingRequests.get(key) === job) pendingRequests.delete(key)
+        job.controller.abort()
+      }
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    job.promise.then(data => { detach(); resolve(data) }, error => { detach(); reject(error) })
+  })
+}
+async function fetchData(action, params, signal, preview) {
   const timer = deadline(
     action === 'playlist' ? 50000 : ['lyrics', 'search', 'play'].includes(action) ? 44000 : 22000,
   )
@@ -385,7 +502,7 @@ function uniqueHot(items) { return [...new Map(items.map(p => [p.id, p])).values
 const bannerLoads = new Map()
 function playlistArtwork(p) {
   const saved = hotCache.get(p.id) || localSection('playlist', 'netease', p.id)
-  if (!bannerLoads.has(p.id) && !hotCache.has(p.id)) {
+  if (!saved?.tracks?.length && !bannerLoads.has(p.id) && !hotCache.has(p.id)) {
     bannerLoads.set(p.id, api('playlist', {source:'netease',id:p.id}).then(data => {
       if (data?.tracks?.length) {
         hotCache.set(p.id,data)
@@ -819,13 +936,13 @@ function bannerArtwork(index,fallback){
     slides.push(images)
   }
   const images=slides[index]||[]
-  return images.length?images:fallback.slice(0,8)
+  return images.length?images:fallback().slice(0,8)
 }
 setInterval(()=>{if(page==='home' && $('banner') && bannerDaily?.day!==bannerDay()){hero()}},60000)
 function hero() {
   const batch = hotBatch()
   const choice = batch[bannerIndex - 1]
-  const artwork = bannerArtwork(bannerIndex, choice ? playlistArtwork(choice) : [...new Set(recommendedTracks().map(t=>imageFor(t)))])
+  const artwork = bannerArtwork(bannerIndex, () => choice ? playlistArtwork(choice) : [...new Set(recommendedTracks().map(t=>imageFor(t)))])
   void refreshBannerCharts()
   const collage = artwork.map(url => '<img alt="" src="' + escape(url) + '" decoding="async">').join('')
   const sub = choice ? '<p>' + playCount(choice.plays) + '次播放 · ' + choice.total + ' 首</p>' : ''
@@ -1015,7 +1132,7 @@ async function loadChart(token, force = false) {
   else status('正在读取歌曲…')
   if (chartCache[ck] && !force) return
   try {
-    const result = await api('chart', { source, tab: which }, viewController.signal)
+    const result = await api('chart', { source, tab: which, ...(force ? { refresh: Date.now() } : {}) }, viewController.signal)
     if (token !== drawToken || !result?.tracks?.length) return
     chartCache[ck] = result
     if (!saved || (!result.offline && (page==='chart' || playID === before)))
@@ -1024,9 +1141,9 @@ async function loadChart(token, force = false) {
     if (token === drawToken && !saved) status(e.message, true)
   }
 }
-const searchCache = new Map()
 let localResults = {}, qqCatalog = false
 async function searchPage(params, signal, preview) {
+  if (params.local) return musicRequest('search', params, signal)
   if (!preview || !bridge) return api('search', params, signal)
   // Keep the first rows usable if a mobile network buffers or truncates the stream.
   const stream = new AbortController()
@@ -1048,9 +1165,8 @@ async function loadSearch(token, extra = false) {
   const direct = source === 'qq' && directMid && directMid === query
   const params = { ...(direct ? { mid: query } : { q: query }), source, page: pageNo, local: !!localResults[source] }
   if (source === 'qq' && extra && qqCatalog) params.catalog = 'qq'
-  const cacheKey = JSON.stringify(params)
-  const cached = searchCache.get(cacheKey)
-  const fresh = cached && Date.now() - cached.time < 180000
+  const cached = cachedMetadata('search', metadataKey('search', params))
+  const fresh = !!cached
   const previous = extra ? activeList : []
   let partial = [], localTimer
   function preview(tracks) {
@@ -1073,13 +1189,8 @@ async function loadSearch(token, extra = false) {
     }
   }
   try {
-    const data = fresh ? cached.data : await searchPage(params, signal, extra || direct ? null : preview)
+    const data = fresh ? cached : await searchPage(params, signal, extra || direct ? null : preview)
     if (token !== drawToken) return
-    if (!fresh && (direct || data.tracks.length > 2) && !data.offline && !data.limited) {
-      searchCache.delete(cacheKey)
-      if (searchCache.size >= 32) searchCache.delete(searchCache.keys().next().value)
-      searchCache.set(cacheKey, { time: Date.now(), data })
-    }
     // Keep visible matches in place as details arrive. Remove local-only suggestions.
     const final = new Map(data.tracks.map(t => [key(t), t]))
     const retained = partial.map(t => final.get(key(t))).filter(Boolean)
@@ -1567,13 +1678,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     const playback = payload?.urls?.length
       ? payload
       : cachedPlay(sourceTrack)
-    // Start the audio request first. Preload only the selected provider's lyrics.
-    if (!isNow() && !navigator.connection?.saveData && !payload?.lrc) {
-      const entry = lyricsFor(sourceTrack)
-      if (!entry.data && !entry.loading && !(entry.emptyUntil > Date.now())) {
-        fetchLyrics(sourceTrack, entry).catch(() => {})
-      }
-    }
+    // Lyrics are requested on opening the lyrics view, or supplied by playback.
     let data = await playback
     if (!alive()) return
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1831,7 +1936,8 @@ function showNow() {
 const lyricCache = new Map()
 function lyricsFor(song) {
   const id = JSON.stringify([key(song), String(song.id).startsWith('lookup-') ? song.lookup : ''])
-  const entry = lyricCache.get(id) || {}
+  const saved = lyricCache.get(id)
+  const entry = saved && saved.until > Date.now() ? saved : { until: Date.now() + metadataTTL.lyrics }
   lyricCache.delete(id)
   if (lyricCache.size >= 32) lyricCache.delete(lyricCache.keys().next().value)
   lyricCache.set(id, entry)
@@ -2878,7 +2984,11 @@ document.addEventListener('click', async (e) => {
         else if (chartCache[tab + chartTab]) loadChart(drawToken)
         else renderPage()
       } else {
-        if (page === 'chart') delete chartCache[tab + chartTab]
+        if (page === 'chart') {
+          delete chartCache[tab + chartTab]
+          loadChart(drawToken, true)
+          break
+        }
         renderPage()
       }
       break
