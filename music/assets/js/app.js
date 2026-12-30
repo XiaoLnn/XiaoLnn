@@ -113,7 +113,7 @@ const bridge = (() => {
 async function readSearch(response, preview) {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
-  let buffer = '', result
+  let buffer = ''
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -125,15 +125,14 @@ async function readSearch(response, preview) {
         const data = JSON.parse(line)
         if (data.error) throw Error(data.error)
         if (data.preview) preview(data.preview)
-        else result = data
+        else if (Array.isArray(data.tracks)) return data
       }
       if (done) break
     }
   } finally {
     reader.releaseLock()
   }
-  if (!Array.isArray(result?.tracks)) throw Error('搜索连接中断，请重试')
-  return result
+  throw Error('搜索连接中断，请重试')
 }
 async function requestData(action, params, signal, preview) {
   if (bridge && action==='play' && params.source==='qq' && !params.alternate) {
@@ -153,7 +152,8 @@ async function requestData(action, params, signal, preview) {
   if (!bridge) return musicRequest(action, params, signal)
   const endpoint = new URL('music', bridge)
   endpoint.search = new URLSearchParams({ action, ...params })
-  if (preview) endpoint.searchParams.set('progress', '1')
+  if (preview && typeof ReadableStream !== 'undefined' && typeof TextDecoder !== 'undefined' &&
+      typeof Response !== 'undefined' && 'body' in Response.prototype) endpoint.searchParams.set('progress', '1')
   let response
   try {
     response = await fetch(endpoint, {
@@ -640,6 +640,7 @@ function renderPage() {
         '</div><div id="tracks"></div>'
       results = {}
       localResults = {}
+      qqCatalog = false
       pages = {}
       more = {}
       loadSearch(token)
@@ -1020,7 +1021,21 @@ async function loadChart(token, force = false) {
   }
 }
 const searchCache = new Map()
-let localResults = {}
+let localResults = {}, qqCatalog = false
+async function searchPage(params, signal, preview) {
+  if (!preview || !bridge) return api('search', params, signal)
+  // Keep the first rows usable if a mobile network buffers or truncates the stream.
+  const stream = new AbortController()
+  const timer = setTimeout(() => stream.abort(), 15000)
+  try {
+    return await api('search', params, combineSignals([signal, stream.signal]), preview)
+  } catch (e) {
+    if (signal.aborted) throw e
+    return api('search', params, signal)
+  } finally {
+    clearTimeout(timer)
+  }
+}
 async function loadSearch(token, extra = false) {
   const source = Object.hasOwn(primary, tab) ? tab : 'qq'
   if (extra && !more[source]) return
@@ -1028,6 +1043,7 @@ async function loadSearch(token, extra = false) {
   const pageNo = (pages[source] || 0) + 1
   const direct = source === 'qq' && directMid && directMid === query
   const params = { ...(direct ? { mid: query } : { q: query }), source, page: pageNo, local: !!localResults[source] }
+  if (source === 'qq' && extra && qqCatalog) params.catalog = 'qq'
   const cacheKey = JSON.stringify(params)
   const cached = searchCache.get(cacheKey)
   const fresh = cached && Date.now() - cached.time < 180000
@@ -1053,9 +1069,9 @@ async function loadSearch(token, extra = false) {
     }
   }
   try {
-    const data = fresh ? cached.data : await api('search', params, signal, extra || direct ? null : preview)
+    const data = fresh ? cached.data : await searchPage(params, signal, extra || direct ? null : preview)
     if (token !== drawToken) return
-    if (!fresh && data.tracks.length && !data.offline) {
+    if (!fresh && (direct || data.tracks.length > 2) && !data.offline && !data.limited) {
       searchCache.delete(cacheKey)
       if (searchCache.size >= 32) searchCache.delete(searchCache.keys().next().value)
       searchCache.set(cacheKey, { time: Date.now(), data })
@@ -1067,6 +1083,7 @@ async function loadSearch(token, extra = false) {
     results[source] = tracks
     pages[source] = pageNo
     more[source] = data.more && pageNo < 50 && tracks.length > previous.length
+    if (source === 'qq') qqCatalog = data.catalog === 'qq'
     localResults[source] = data.offline
     if (!tracks.length) {
       activeList = []
@@ -1090,15 +1107,18 @@ async function loadSearch(token, extra = false) {
       })
       if (more[source]) watchMore(box, () => loadSearch(token, true))
     } else showTracks(tracks, { more: more[source] })
-    listHint(['找到 ' + tracks.length + ' 首', data.offline && '含本地曲库结果',
+    listHint(['找到 ' + tracks.length + ' 首', data.offline && '仅本地曲库',
       data.limited && 'QQ 音乐正在使用备用搜索'].filter(Boolean).join(' · '))
+    if (data.offline || data.limited || (!direct && tracks.length <= 2 && !more[source])) {
+      box.querySelector('.searchinfo')?.insertAdjacentHTML('beforeend', action('refresh', 'refresh', '重新搜索'))
+    }
   } catch (e) {
     if (token !== drawToken) return
     if (extra) throw e
     if (!partial.length) return status(e.message, true)
     results[source] = partial
     const info = $('tracks').querySelector('.searchinfo')
-    if (info) info.innerHTML = '仅显示部分结果 ' + btn('refresh', 'refresh', '重新搜索')
+    if (info) info.innerHTML = '仅显示部分结果 ' + action('refresh', 'refresh', '重新搜索')
   } finally {
     clearTimeout(localTimer)
   }
