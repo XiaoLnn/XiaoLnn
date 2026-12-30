@@ -110,7 +110,32 @@ const bridge = (() => {
     return null
   }
 })()
-async function requestData(action, params, signal) {
+async function readSearch(response, preview) {
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = '', result
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split('\n')
+      buffer = done ? '' : lines.pop()
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const data = JSON.parse(line)
+        if (data.error) throw Error(data.error)
+        if (data.preview) preview(data.preview)
+        else result = data
+      }
+      if (done) break
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (!Array.isArray(result?.tracks)) throw Error('搜索连接中断，请重试')
+  return result
+}
+async function requestData(action, params, signal, preview) {
   if (bridge && action==='play' && params.source==='qq' && !params.alternate) {
     try {
       const res=await fetch(new URL('qq',bridge),{
@@ -128,6 +153,7 @@ async function requestData(action, params, signal) {
   if (!bridge) return musicRequest(action, params, signal)
   const endpoint = new URL('music', bridge)
   endpoint.search = new URLSearchParams({ action, ...params })
+  if (preview) endpoint.searchParams.set('progress', '1')
   let response
   try {
     response = await fetch(endpoint, {
@@ -140,6 +166,8 @@ async function requestData(action, params, signal) {
     if (signal?.aborted) throw e
     throw Error('跨域代理连接失败，请检查 Netlify 地址及部署状态')
   }
+  if (preview && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson'))
+    return readSearch(response, preview)
   if (!response.headers.get('content-type')?.includes('application/json')) {
     if (response.status === 401 || response.status === 403) throw Error('代理拒绝访问，请检查 Netlify 的 PAGES_ORIGIN 设置')
     throw Error('代理没有返回 JSON，请检查 Netlify Functions 路由和部署日志')
@@ -195,7 +223,7 @@ async function startMedia(media, urls, alive) {
   }
   return 'failed'
 }
-async function api(action, params, signal) {
+async function api(action, params, signal, preview) {
   const timer = deadline(
     action === 'playlist' ? 50000 : ['lyrics', 'search', 'play'].includes(action) ? 44000 : 22000,
   )
@@ -212,7 +240,7 @@ async function api(action, params, signal) {
     comments: '热评',
   }
   try {
-    const data = await requestData(action, params, signal ? combineSignals([timer, signal]) : timer)
+    const data = await requestData(action, params, signal ? combineSignals([timer, signal]) : timer, preview)
     if (!data || typeof data !== 'object') throw new SyntaxError()
     return data
   } catch (e) {
@@ -314,10 +342,8 @@ let currentComment = current,
   comments = [],
   chartCache = {},
   results = {},
-  errors = {},
   pages = {},
   more = {},
-  limited = {},
   viewController
 const navLink = (p, name = names[p]) =>
   '<button class="navlink ' +
@@ -613,10 +639,9 @@ function renderPage() {
         (directMid ? '<b>QQ 音乐 · MID ' + escape(directMid) + '</b>' : filters(true)) +
         '</div><div id="tracks"></div>'
       results = {}
-      errors = {}
+      localResults = {}
       pages = {}
       more = {}
-      limited = {}
       loadSearch(token)
       break
     case 'comment':
@@ -995,71 +1020,89 @@ async function loadChart(token, force = false) {
     if (token === drawToken && !saved) status(e.message, true)
   }
 }
+const searchCache = new Map()
 let localResults = {}
 async function loadSearch(token, extra = false) {
-  if (!extra) localResults = {}
-  const sources = [Object.hasOwn(primary, tab) ? tab : 'qq']
-  const previous=extra ? activeList.slice() : []
-  const pending = sources.filter((s) => !extra || more[s])
-  const redraw = () => {
-    if (token !== drawToken) return
-    const flat = [],
-      lists = sources.map((s) => results[s] || [])
-    for (let i = 0; i < Math.max(...lists.map((l) => l.length)); i++)
-      for (const l of lists) if (l[i]) flat.push(l[i])
-    flat.sort((a, b) => (b.priority || 0) - (a.priority || 0))
-    const failed = sources.filter((s) => errors[s])
-    const note = [
-      pending.length ? '搜索中…' : '找到 ' + flat.length + ' 首',
-      failed.length ? failed.map((s) => providers[s]).join('、') + ' 暂不可用' : '',
-      limited.qq ? 'QQ 音乐正在使用备用搜索' : '',
-      sources.filter((s) => localResults[s]).length ? '含本地曲库结果' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-    if (flat.length) showTracks(extra?unique([...previous,...flat]):flat,{more:!pending.length && sources.some(s=>more[s] && !errors[s])})
-    else if (pending.length) status('正在搜索…')
-    else if (failed.length) status(errors[failed[0]], true)
-    else if (sources.some((s) => localResults[s]))
-      status('本地曲库未找到匹配歌曲，可换个关键词或重试在线搜索', true)
-    else status('没有匹配的歌曲，试试更短的关键词')
-    if (flat.length) {
-      $('tracks').insertAdjacentHTML(
-        'afterbegin',
-        '<div class="searchinfo">' +
-          escape(note) +
-          (failed.length ? btn('refresh', 'refresh', '重新搜索') : '') +
-          '</div>',
-      )
+  const source = Object.hasOwn(primary, tab) ? tab : 'qq'
+  if (extra && !more[source]) return
+  const signal = viewController.signal
+  const pageNo = (pages[source] || 0) + 1
+  const direct = source === 'qq' && directMid && directMid === query
+  const params = { ...(direct ? { mid: query } : { q: query }), source, page: pageNo, local: !!localResults[source] }
+  const cacheKey = JSON.stringify(params)
+  const cached = searchCache.get(cacheKey)
+  const fresh = cached && Date.now() - cached.time < 180000
+  const previous = extra ? activeList : []
+  let partial = [], localTimer
+  function preview(tracks) {
+    if (token !== drawToken || !tracks.length) return
+    clearTimeout(localTimer)
+    partial = tracks
+    showTracks(tracks)
+    listHint('已显示 ' + tracks.length + ' 首 · 正在补全歌曲信息…')
+  }
+  if (!extra && !fresh) {
+    status('正在搜索…')
+    if (!direct) {
+      // Reuse the bundled catalogue without making another network request.
+      localTimer = setTimeout(async () => {
+        try {
+          const local = await musicRequest('search', { ...params, local: true }, signal)
+          if (!partial.length && !signal.aborted) preview(local.tracks.slice(0, 8))
+        } catch {}
+      }, 120)
     }
   }
-  redraw()
-  await Promise.all(
-    [...pending].map(async (source) => {
-      try {
-        const page = (pages[source] || 0) + 1
-        const direct = source === 'qq' && directMid && directMid === query
-        const data = await api(
-          'search',
-          { ...(direct ? { mid: query } : { q: query }), source, page, local: !!localResults[source] },
-          viewController.signal,
-        )
-        if (token !== drawToken) return
-        delete errors[source]
-        const prior=results[source]?.length || 0
-        results[source] = unique([...(results[source] || []), ...data.tracks])
-        pages[source] = page
-        more[source] = data.more && page < 50 && results[source].length>prior
-        localResults[source] = data.offline
-        limited[source] = data.limited
-      } catch (e) {
-        if (token === drawToken) errors[source] = e.message
-      } finally {
-        pending.splice(pending.indexOf(source), 1)
-        redraw()
-      }
-    }),
-  )
+  try {
+    const data = fresh ? cached.data : await api('search', params, signal, extra || direct ? null : preview)
+    if (token !== drawToken) return
+    if (!fresh && data.tracks.length && !data.offline) {
+      searchCache.delete(cacheKey)
+      if (searchCache.size >= 32) searchCache.delete(searchCache.keys().next().value)
+      searchCache.set(cacheKey, { time: Date.now(), data })
+    }
+    // Keep visible matches in place as details arrive. Remove local-only suggestions.
+    const final = new Map(data.tracks.map(t => [key(t), t]))
+    const retained = partial.map(t => final.get(key(t))).filter(Boolean)
+    const tracks = unique([...previous, ...retained, ...data.tracks])
+    results[source] = tracks
+    pages[source] = pageNo
+    more[source] = data.more && pageNo < 50 && tracks.length > previous.length
+    localResults[source] = data.offline
+    if (!tracks.length) {
+      activeList = []
+      status(data.offline ? '本地曲库未找到匹配歌曲，可重试在线搜索' : '没有匹配的歌曲，试试更短的关键词', data.offline)
+      return
+    }
+    const box = $('tracks')
+    if (partial.length && partial.length <= visibleRows && tracks.length === retained.length && partial.length === retained.length) {
+      // Preserve focus and pending taps when only metadata changes.
+      activeList = tracks
+      box.querySelector('.searchinfo')?.remove()
+      box.querySelectorAll('[data-row]').forEach(row => {
+        const t = tracks[+row.dataset.row]
+        row.querySelector('.desc b').textContent = t.title
+        row.querySelector('.desc small').textContent = t.artist || '未知歌手'
+        row.querySelector('.album').textContent = t.album || ''
+        row.querySelector('.rowmain').setAttribute('aria-label', '播放 ' + t.title)
+        row.querySelector('time').textContent = t.duration ? clock(t.duration) : '–:–'
+        const img = row.querySelector('img')
+        if (img.getAttribute('src') !== imageFor(t)) img.src = imageFor(t)
+      })
+      if (more[source]) watchMore(box, () => loadSearch(token, true))
+    } else showTracks(tracks, { more: more[source] })
+    listHint(['找到 ' + tracks.length + ' 首', data.offline && '含本地曲库结果',
+      data.limited && 'QQ 音乐正在使用备用搜索'].filter(Boolean).join(' · '))
+  } catch (e) {
+    if (token !== drawToken) return
+    if (extra) throw e
+    if (!partial.length) return status(e.message, true)
+    results[source] = partial
+    const info = $('tracks').querySelector('.searchinfo')
+    if (info) info.innerHTML = '仅显示部分结果 ' + btn('refresh', 'refresh', '重新搜索')
+  } finally {
+    clearTimeout(localTimer)
+  }
 }
 async function loadComments(token) {
   const original = currentComment
