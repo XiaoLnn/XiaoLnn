@@ -1956,10 +1956,27 @@ async function localTranslation(d) {
     return output
   } finally { translator.destroy() }
 }
+// Compact sing-along spelling. Only rewrite dictionary syllables, never literal lyric digits.
+function cantoneseReading(jyut, text) {
+  if (!/\p{Script=Han}/u.test(text)) return ''
+  let result = '', hasReading = false
+  for (const [char, reading] of jyut.getJyutpingList(text)) {
+    if (!reading) {
+      result += char
+      continue
+    }
+    hasReading = true
+    const syllable = reading.toLowerCase().replace(/[1-6]$/, '')
+    const compact = syllable === 'syut' ? 'sv' : syllable
+      .replace(/eoi$/, 'ui').replace(/eon$/, 'un').replace(/aa/g, 'a').replace(/yu/g, 'v')
+    result += ' ' + compact + ' '
+  }
+  return hasReading ? result.trim().replace(/\s+/g, ' ').replace(/ +([，。！？、,.!?])/g, '$1') : ''
+}
 async function prepareHelper(song, d) {
   if (d.lang === 'yue' || d.lang === 'han') {
     const { default: jyut } = await import('https://cdn.jsdelivr.net/npm/to-jyutping@3.1.1/dist/index.mjs')
-    return d.lines.map(({ text }) => /\p{Script=Han}/u.test(text) ? jyut.getJyutpingText(text) : '')
+    return d.lines.map(({ text }) => cantoneseReading(jyut, text))
   }
   const entry = lyricsFor(song)
   if (!d.trans.length && !entry.nativeChecked && !d.matched) {
@@ -2004,6 +2021,7 @@ function showHelper(song, d) {
       const row = $('line' + i)
       if (text && row && !row.querySelector('small')) {
         const small = document.createElement('small')
+        if (cantonese) small.className = 'cantoneseReading'
         small.textContent = text
         row.append(small)
       }
@@ -2038,7 +2056,7 @@ async function renderLyric() {
             l.time +
             '">' +
             escape(converter ? converter(l.text) : l.text) +
-            (helper ? '<small>' + escape(helper) + '</small>' : '') +
+            (helper ? (cantonese ? '<small class="cantoneseReading">' : '<small>') + escape(helper) + '</small>' : '') +
             '</button>'
           )
         })
