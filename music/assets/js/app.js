@@ -306,7 +306,7 @@ let queues = mixes[0].order.map((i) => selection[i]),
   isPreview = false
 const audio = $('audio'),
   favorites = (t) => lib.favorites.some((s) => key(t) === key(s))
-let lockLines=[], lockIndex=-1, positionStamp=0
+let positionStamp=0
 function syncSession(media, time, duration) {
   const session=navigator.mediaSession
   if (!session) return
@@ -764,7 +764,6 @@ function quotes() {
 }
 let radio = false,
   radarPending = false,
-  rec = null,
   viaSource = ''
 const bannerDay=()=>new Date().toDateString()
 let bannerDaily=read('nie-banner-charts-v1',null), bannerLoading=false, bannerAttempt=0
@@ -1222,7 +1221,6 @@ function updateTrack() {
     b.setAttribute('aria-label', b.title)
   })
   if ('mediaSession' in navigator && window.MediaMetadata) {
-    lockIndex=-1
     navigator.mediaSession.metadata = new MediaMetadata({
       title: current.title,
       artist: current.artist,
@@ -1473,7 +1471,6 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   if (!list?.[i]) return toast('请先选择一首歌曲')
   stopLoad()
   radioState(!!payload)
-  rec = payload
   viaSource = ''
   const id = playID
   playController = new AbortController()
@@ -1481,13 +1478,12 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   index = i
   current = queues[i]
   if(page==='comment' && key(currentComment)!==key(current)) { currentComment=current; renderPage() }
-  lockLines=[]
-  lockIndex=-1
   quality = ''
   isPreview = false
   isBusy = true
   updateTrack()
   if (page === 'queue') renderPage()
+  if (payload?.lrc) saveLyrics(lyricsFor(current), payload)
   if (isNow()) showNow()
   if (
     !providers[current.source] ||
@@ -1503,9 +1499,17 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     const controller = playController
     const sourceTrack = current
     const alive = () => id === playID && !controller.signal.aborted
-    let data = payload?.urls?.length
+    const playback = payload?.urls?.length
       ? payload
-      : await cachedPlay(sourceTrack)
+      : cachedPlay(sourceTrack)
+    // Start the audio request first. Preload only the selected provider's lyrics.
+    if (!isNow() && !navigator.connection?.saveData && !payload?.lrc) {
+      const entry = lyricsFor(sourceTrack)
+      if (!entry.data && !entry.loading && !(entry.emptyUntil > Date.now())) {
+        fetchLyrics(sourceTrack, entry).catch(() => {})
+      }
+    }
+    let data = await playback
     if (!alive()) return
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) {
@@ -1514,23 +1518,16 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
         if (!alive()) return
       }
       quality = data.quality || ''
-      lockIndex=-1
-      lockLines=parseLRC(data.lrc || "")
-      if (!lockLines.length && navigator.mediaSession) {
-        api('lyrics', mediaParams(current), controller.signal).then(d => {
-          if (!alive() || lockLines.length) return
-          lockLines = parseLRC(d.lrc)
-          lockIndex = -1
-        }).catch(()=>{})
-      }
       isPreview = !!data.preview
       viaSource = data.source && data.source !== sourceTrack.source ? data.source : ''
       if (!current.cover && data.cover) current.cover = data.cover
       if (!current.duration && data.duration) current.duration = data.duration
-      if (data.lrc) rec = { track: sourceTrack, lrc: data.lrc }
+      if (data.lrc) {
+        const entry = lyricsFor(sourceTrack)
+        if (!entry.data && saveLyrics(entry, data) && isNow()) loadLyrics()
+      }
       updateTrack()
       if ($('nowMeta')) $('nowMeta').textContent = trackMeta()
-      if (data.lrc && isNow()) loadLyrics()
       if (resume) audio.addEventListener('loadedmetadata',()=>{
         if (alive() && resume.time<audio.duration) audio.currentTime=resume.time
       },{once:true,signal:controller.signal})
@@ -1747,35 +1744,64 @@ function showNow() {
   $('lyrics').onwheel = $('lyrics').ontouchstart = $('lyrics').ontouchmove = browseLyrics
   loadLyrics()
 }
+// The view can close while a request is in flight. Only its render token expires.
+const lyricCache = new Map()
+function lyricsFor(song) {
+  const id = JSON.stringify([key(song), String(song.id).startsWith('lookup-') ? song.lookup : ''])
+  const entry = lyricCache.get(id) || {}
+  lyricCache.delete(id)
+  if (lyricCache.size >= 32) lyricCache.delete(lyricCache.keys().next().value)
+  lyricCache.set(id, entry)
+  return entry
+}
+function saveLyrics(entry, data) {
+  const lines = parseLRC(data.lrc)
+  if (!lines.length) return false
+  entry.data = { lines, trans: parseLRC(data.translation), matched: data.matched }
+  return true
+}
+function fetchLyrics(song, entry) {
+  if (!entry.pending) {
+    entry.pending = api('lyrics', mediaParams(song)).then(data => {
+      if (!entry.data && !saveLyrics(entry, data)) entry.nativeEmptyUntil = Date.now() + 60000
+    }).finally(() => { entry.pending = null })
+  }
+  return entry.pending
+}
+async function resolveLyrics(song, entry) {
+  try {
+    if (!(entry.nativeEmptyUntil > Date.now())) await fetchLyrics(song, entry)
+  } catch (e) {
+    if (song.source === 'netease') throw e
+  }
+  if (!entry.data && ['kuwo', 'qq', 'kugou'].includes(song.source)) {
+    const match = await matchingNet(song)
+    if (match && !entry.data) {
+      const data = await api('lyrics', { source: 'netease', id: match.id })
+      if (!entry.data) saveLyrics(entry, { ...data, matched: '网易云' })
+    }
+  }
+  if (!entry.data) entry.emptyUntil = Date.now() + 60000
+}
 let lyricData = null
-async function loadLyrics() {
-  const token = ++lyricID,
-    song = current
+async function loadLyrics(retry = false) {
+  const token = ++lyricID, song = current, entry = lyricsFor(song)
   lyricData = null
   lyricList = []
   lineIndex = -1
   scrollUntil = 0
   try {
-    let data =
-      rec?.lrc && key(rec.track) === key(song)
-        ? { lrc: rec.lrc }
-        : await api('lyrics', mediaParams(song)).catch((e) => {
-            if (song.source === 'netease') throw e
-            return { lrc: '' }
-          })
-    if (token !== lyricID) return
-    if (!data.lrc && ['kuwo', 'qq', 'kugou'].includes(song.source)) {
-      const match = await matchingNet(song).catch(() => null)
-      if (match) {
-        data = await api('lyrics', { source: 'netease', id: match.id })
-        data.matched = '网易云'
-      }
+    if (!entry.data && (retry || !(entry.emptyUntil > Date.now()))) {
+      if (retry) entry.nativeEmptyUntil = 0
+      $('lyrics').textContent = '正在加载歌词…'
+      entry.loading ||= resolveLyrics(song, entry).finally(() => { entry.loading = null })
+      await entry.loading
     }
-    if (token !== lyricID) return
-    lyricData = data
+    if (token !== lyricID || !isNow()) return
+    lyricData = entry.data || { lines: [], trans: [] }
     renderLyric()
   } catch {
-    if (token === lyricID) $('lyrics').innerHTML = '歌词暂时不可用' + action('reloadLyric', 'refresh', '重试')
+    if (token === lyricID && isNow()) $('lyrics').innerHTML = '歌词暂时不可用' + action('reloadLyric', 'refresh', '重试')
   }
 }
 async function matchingNet(t, signal) {
@@ -1795,8 +1821,7 @@ let converter, pinyin
 async function renderLyric() {
   if (!$('lyrics') || !lyricData) return
   const d = lyricData,
-    lines = parseLRC(d.lrc),
-    trans = parseLRC(d.translation)
+    { lines, trans } = d
   lyricList = lines
   lineIndex = -1
   scrollUntil = 0
@@ -1822,7 +1847,7 @@ async function renderLyric() {
           )
         })
         .join('')
-    : '暂无同步歌词'
+    : '暂无同步歌词' + action('reloadLyric', 'refresh', '重试')
   $('ltools').innerHTML = !lines.length
     ? ''
     : btn('focusLyrics', 'focus', '切换全屏居中歌词', 'centerTool') +
@@ -2822,7 +2847,7 @@ document.addEventListener('click', async (e) => {
       else songMenu(current)
       break
     case 'reloadLyric':
-      loadLyrics()
+      loadLyrics(true)
       break
     case 'script':
     case 'pinyin':
