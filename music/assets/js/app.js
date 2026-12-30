@@ -1203,7 +1203,6 @@ let playController,
   scrollUntil = 0
 let lyricSize = read('nie-lyric-size', 30),
   translated = read('nie-translated', false),
-  romanized = false,
   traditional = false
 const isNow = () => !$('now').hidden
 const sourceLink = (t) =>
@@ -1588,9 +1587,23 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
       viaSource = data.source && data.source !== sourceTrack.source ? data.source : ''
       if (!current.cover && data.cover) current.cover = data.cover
       if (!current.duration && data.duration) current.duration = data.duration
-      if (data.lrc) {
+      if (data.language) current.language = data.language
+      if (data.lrc || data.translation || data.language) {
         const entry = lyricsFor(sourceTrack)
-        if (!entry.data && saveLyrics(entry, data) && isNow()) loadLyrics()
+        if (!entry.data) {
+          if (saveLyrics(entry, data) && isNow()) loadLyrics()
+        } else {
+          const d = entry.data
+          if (!d.trans.length && data.translation) d.trans = parseLRC(data.translation)
+          if (data.language && !d.language) {
+            d.language = data.language
+            d.lang = lyricLanguage(current, d)
+          }
+          if (d === lyricData && isNow() && translated && !d.helper && !d.task && (data.language || d.trans.length)) {
+            d.failed = false
+            renderLyric()
+          }
+        }
       }
       updateTrack()
       if ($('nowMeta')) $('nowMeta').textContent = trackMeta()
@@ -1827,13 +1840,19 @@ function lyricsFor(song) {
 function saveLyrics(entry, data) {
   const lines = parseLRC(data.lrc)
   if (!lines.length) return false
-  entry.data = { lines, trans: parseLRC(data.translation), matched: data.matched }
+  entry.data = { lines, trans: parseLRC(data.translation), matched: data.matched, language: data.language }
   return true
 }
 function fetchLyrics(song, entry) {
   if (!entry.pending) {
     entry.pending = api('lyrics', mediaParams(song)).then(data => {
-      if (!entry.data && !saveLyrics(entry, data)) entry.nativeEmptyUntil = Date.now() + 60000
+      entry.nativeChecked = true
+      if (!entry.data) {
+        if (!saveLyrics(entry, data)) entry.nativeEmptyUntil = Date.now() + 60000
+      } else if (!entry.data.trans.length && data.translation) {
+        // Playback may have supplied the original text before the lyric request completed.
+        entry.data.trans = parseLRC(data.translation)
+      }
     }).finally(() => { entry.pending = null })
   }
   return entry.pending
@@ -1887,11 +1906,122 @@ async function matchingNet(t, signal) {
       (!t.duration || !x.duration || Math.abs(t.duration - x.duration) < 5),
   )
 }
-let converter, pinyin
+let converter
+function lyricLanguage(song, d) {
+  const tag = [d.language, song.language, song.title, song.album].join(' ')
+  if (/粤语|粵語|广东话|廣東話|粤版|粵版|cantonese|\byue\b/i.test(tag)) return 'yue'
+  if (/国语|國語|普通话|普通話|mandarin/i.test(tag)) return 'zh'
+  const text = d.lines.map(l => l.text).filter(t =>
+    !/^(作[词詞曲]|编曲|編曲|制作人|歌手|演唱|词|曲|lyrics|composer|producer)\s*[：:]/i.test(t)
+  ).join(' ')
+  if (/[ぁ-ヿ]/u.test(text) || /日语|日語|japanese/i.test(tag)) return 'ja'
+  if (/[가-힣]/u.test(text) || /韩语|韓語|korean/i.test(tag)) return 'ko'
+  if (/[嘅佢咗喺冇啲乜唔嗰畀咁啱嚟嘢攞睇]/u.test(text)) return 'yue'
+  if (/英语|英語|english/i.test(tag)) return 'en'
+  const han = (text.match(/\p{Script=Han}/gu) || []).length
+  if (han && han * 4 >= (text.match(/\p{L}/gu) || []).length) return 'han'
+  return 'foreign'
+}
+function alignTranslation(lines, trans) {
+  let j = 0
+  return lines.map(line => {
+    while (j + 1 < trans.length && Math.abs(trans[j+1].time - line.time) < Math.abs(trans[j].time - line.time)) j++
+    const t = trans[j]
+    return t && Math.abs(t.time - line.time) < 0.35 && t.text !== line.text && /\p{Script=Han}/u.test(t.text)
+      ? t.text : ''
+  })
+}
+async function localTranslation(d) {
+  if (!globalThis.Translator) return []
+  let sourceLanguage = d.lang
+  if (sourceLanguage === 'foreign') {
+    if (!globalThis.LanguageDetector || await LanguageDetector.availability() !== 'available') return []
+    const detector = await LanguageDetector.create()
+    try {
+      const [best] = await detector.detect(d.lines.map(l => l.text).join(' ').slice(0, 1800))
+      if (!best || best.confidence < 0.5) return []
+      sourceLanguage = best.detectedLanguage
+    } finally { detector.destroy() }
+  }
+  const options = { sourceLanguage, targetLanguage: 'zh' }
+  if (await Translator.availability(options) !== 'available') return []
+  const translator = await Translator.create(options)
+  const memo = new Map(), output = []
+  try {
+    for (const { text } of d.lines) {
+      if (!translated || d !== lyricData || !isNow()) return []
+      if (!memo.has(text)) memo.set(text, await translator.translate(text))
+      output.push(memo.get(text))
+    }
+    return output
+  } finally { translator.destroy() }
+}
+async function prepareHelper(song, d) {
+  if (d.lang === 'yue' || d.lang === 'han') {
+    const { default: jyut } = await import('https://cdn.jsdelivr.net/npm/to-jyutping@3.1.1/dist/index.mjs')
+    return d.lines.map(({ text }) => /\p{Script=Han}/u.test(text) ? jyut.getJyutpingText(text) : '')
+  }
+  const entry = lyricsFor(song)
+  if (!d.trans.length && !entry.nativeChecked && !d.matched) {
+    await fetchLyrics(song, entry).catch(() => {})
+  }
+  let rows = alignTranslation(d.lines, d.trans)
+  if (rows.some(Boolean)) return rows
+  if (!d.matched && song.source !== 'netease' && d === lyricData && translated) {
+    try {
+      const match = await matchingNet(song, deadline(9000))
+      if (match && translated && d === lyricData) {
+        const data = await api('lyrics', { source: 'netease', id: match.id }, deadline(9000))
+        const other = parseLRC(data.lrc)
+        const text = alignTranslation(other, parseLRC(data.translation))
+        const byText = new Map(other.map((line, i) => [line.text, text[i]]).filter(pair => pair[1]))
+        rows = d.lines.map(l => byText.get(l.text) || '')
+        if (rows.some(Boolean)) return rows
+      }
+    } catch {}
+  }
+  return localTranslation(d)
+}
+function showHelper(song, d) {
+  if (d.task) return
+  const cantonese = d.lang === 'yue' || d.lang === 'han'
+  d.task = prepareHelper(song, d).then(rows => {
+    if (rows.some(Boolean)) d.helper = rows
+  }).catch(() => {}).finally(() => {
+    d.task = null
+    if (d !== lyricData || !translated || !isNow()) return
+    const button = $('ltools').querySelector('[data-act="translate"]')
+    button?.removeAttribute('aria-busy')
+    if (!d.helper) {
+      d.failed = true
+      button?.classList.remove('on')
+      button?.setAttribute('aria-pressed', 'false')
+      toast(cantonese ? '粤语注音加载失败，点击「译」重试' : '暂时没有可用的中文译文')
+      return
+    }
+    // Keep the current line, scroll position and cover mode while adding the second line.
+    d.helper.forEach((text, i) => {
+      const row = $('line' + i)
+      if (text && row && !row.querySelector('small')) {
+        const small = document.createElement('small')
+        small.textContent = text
+        row.append(small)
+      }
+    })
+    centerLyric(true)
+  })
+}
 async function renderLyric() {
   if (!$('lyrics') || !lyricData) return
   const d = lyricData,
-    { lines, trans } = d
+    { lines } = d
+  d.lang ||= lyricLanguage(current, d)
+  const cantonese = d.lang === 'yue' || d.lang === 'han'
+  const enabled = translated && !d.failed && d.lang !== 'zh' && (d.lang !== 'han' || !!d.manual)
+  if (enabled && !d.helper && !cantonese && d.trans.length) {
+    const rows = alignTranslation(lines, d.trans)
+    if (rows.some(Boolean)) d.helper = rows
+  }
   lyricList = lines
   lineIndex = -1
   scrollUntil = 0
@@ -1900,11 +2030,7 @@ async function renderLyric() {
   $('lyrics').innerHTML = lines.length
     ? lines
         .map((l, i) => {
-          const helper = translated
-            ? trans.find((t) => Math.abs(t.time - l.time) < 0.2)?.text
-            : romanized && pinyin
-              ? pinyin(l.text, { toneType: 'none' })
-              : ''
+          const helper = enabled && d.helper?.[i]
           return (
             '<button id="line' +
             i +
@@ -1924,12 +2050,10 @@ async function renderLyric() {
       (d.matched ? '<small>' + escape(d.matched) + '匹配</small>' : '') +
       '<button data-act="smaller">A−</button><button data-act="larger">A+</button><button data-act="script">' +
       (traditional ? '简' : '繁') +
-      '</button><button data-act="pinyin" class="' +
-      (romanized ? 'on' : '') +
-      '">拼</button>' +
-      (trans.length
-        ? '<button data-act="translate" class="' + (translated ? 'on' : '') + '">译</button>'
-        : '')
+      '</button><button data-act="translate" aria-label="' + (cantonese ? '粤语注音' : '中文翻译') +
+      '" class="' + (enabled ? 'on' : '') + '" aria-pressed="' + !!enabled + '"' +
+      (enabled && !d.helper ? ' aria-busy="true"' : '') + '>译</button>'
+  if (lines.length && enabled && !d.helper) showHelper(current, d)
   progress()
 }
 async function lyricTool(act) {
@@ -1938,13 +2062,13 @@ async function lyricTool(act) {
       const cc = await import('https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/esm/full.js')
       traditional = !traditional
       converter = cc.Converter({ from: traditional ? 'cn' : 'tw', to: traditional ? 'tw' : 'cn' })
-    } else if (act === 'pinyin') {
-      if (!pinyin) pinyin = (await import('https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/+esm')).pinyin
-      romanized = !romanized
-      translated = false
     } else if (act === 'translate') {
-      translated = !translated
-      romanized = false
+      const d = lyricData
+      if (!d?.lines.length) return
+      if (d.lang === 'zh') return toast('这首歌是普通话，已显示中文原词')
+      translated = d.failed || (d.lang === 'han' && !d.manual) || !translated
+      d.manual = true
+      d.failed = false
       pin('nie-translated', translated)
     } else {
       lyricSize = Math.max(16, Math.min(38, lyricSize + (act === 'larger' ? 2 : -2)))
@@ -2920,7 +3044,6 @@ document.addEventListener('click', async (e) => {
       loadLyrics(true)
       break
     case 'script':
-    case 'pinyin':
     case 'translate':
     case 'smaller':
     case 'larger':
