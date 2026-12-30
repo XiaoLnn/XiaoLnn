@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="./assets/css/app.css" />
     <link rel="stylesheet" href="./assets/css/glass.css?v=37" />
     <link rel="preload" href="./assets/images/moonsea.webp" as="image" />
-    <script type="module" src="./assets/js/app.js?v=39"></script>
+    <script type="module" src="./assets/js/app.js?v=40"></script>
   </head>
   <body>
     <img src="./assets/images/share-logo.png" width="300" height="300" alt="Nie Music" aria-hidden="true" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" />
@@ -203,7 +203,14 @@
     };
     root.style.removeProperty('--song-rgb');
     root.style.removeProperty('--song-rgb2');
-    sample.src=url.href;
+    if (url.origin === location.origin) sample.src = url.href;
+    else if (/^(y\.gtimg\.cn|p[0-9]+\.music\.126\.net)$/.test(url.hostname)) {
+      const api = document.querySelector('meta[name="nie-api"]')?.content;
+      if (!api) return;
+      const artUrl = new URL('music', new URL(api, location.href));
+      artUrl.search = new URLSearchParams({ action: 'art', u: url.href });
+      sample.src = artUrl.href;
+    }
   }
   new MutationObserver(apply).observe(art,{attributes:true,attributeFilter:['src']});
   apply();
