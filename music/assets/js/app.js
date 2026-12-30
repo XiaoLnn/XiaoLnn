@@ -765,6 +765,10 @@ function quotes() {
 }
 let radio = false,
   radarPending = false,
+  radarController = null,
+  radarAttempt = 0,
+  radarRefreshed = false,
+  radarResumed = false,
   viaSource = ''
 const bannerDay=()=>new Date().toDateString()
 let bannerDaily=read('nie-banner-charts-v1',null), bannerLoading=false, bannerAttempt=0
@@ -1335,8 +1339,8 @@ function seek(seconds) {
     media.currentTime = Math.max(0, Math.min(seconds, media.duration))
 }
 function stopLoad() {
+  cancelRadar()
   if (duckSession) stopDuck(false)
-  radarBusy(false)
   playID++
   playController?.abort()
   isBusy = false
@@ -1451,38 +1455,77 @@ function radioState(value) {
   const label = document.querySelector('[data-act=radar] span')
   if (label) label.textContent = value ? '换一首' : '开启雷达'
 }
-async function playRadar(attempt = 0) {
-  stopLoad()
-  radioState(true)
-  isBusy = true
-  updateControls()
+function cancelRadar() {
+  radarController?.abort()
+  radarController = null
+  radarBusy(false)
+}
+function curatedRadar(exclude) {
+  const pool = unique([...(chartCache.neteasehot?.tracks || []), ...selection])
+    .filter(t => t.source === 'netease' && /^\d+$/.test(t.id) && !exclude.has(key(t)))
+  const fresh = pool.filter(t => !historyList.slice(0, 8).some(h => key(h) === key(t)))
+  const choices = fresh.length ? fresh : pool
+  return choices[Math.floor(Math.random() * choices.length)]
+}
+async function playRadar(attempt = 0, resume = null) {
+  if (radarPending) return
   const run = playID
-  playController = new AbortController()
+  const controller = new AbortController()
+  radarController = controller
+  const alive = () => run === playID && !controller.signal.aborted
+  const exclude = new Set([key(current)])
+  const budget = deadline(24000)
   radarBusy(true)
   try {
-    const data = await api('radar', {}, playController.signal)
-    if (playID !== run) return
-    if (!data.track || key(data.track) === key(current) || (!data.urls?.length && attempt < 2))
-      return radarRetry(attempt)
-    radarBusy(false)
-    return playAt([data.track], 0, { ...data, attempt })
-  } catch (e) {
-    if (playID !== run) return
-    return radarRetry(attempt, e.message)
+    let data
+    if (resume) data = { track: current }
+    else if (!attempt) {
+      try {
+        data = await api('radar', {}, combineSignals([controller.signal, deadline(11000)]))
+      } catch {
+        if (!alive()) return
+      }
+    }
+    // Keep the current audio playing until a recommendation has a stream URL.
+    for (; attempt < 3 && alive() && !budget.aborted; attempt++) {
+      if (!data?.track || (!resume && exclude.has(key(data.track)))) {
+        data = { track: curatedRadar(exclude), curated: true }
+      }
+      const track = data.track
+      if (!track) break
+      exclude.add(key(track))
+      let refreshed = false
+      if (!data.urls?.length || data.preview) {
+        try {
+          const media = await api('play', { ...mediaParams(track), radar: '1', yz: 'standard' },
+            combineSignals([controller.signal, budget, deadline(12500)]))
+          data = { ...data, ...media }
+          refreshed = true
+        } catch {
+          if (!alive()) return
+        }
+      }
+      if (!alive()) return
+      if (data.urls?.length && !data.preview) {
+        if (data.curated) toast('雷达暂时不可用，改播网易云精选')
+        return playAt([track], 0, { ...data, attempt, refreshed }, 0, resume)
+      }
+      data = null
+      resume = null
+    }
+    if (alive()) {
+      if (!audio.src || audio.error || audio.ended) radioState(false)
+      toast('雷达暂时没有可播放的歌曲，请稍后再试')
+    }
   } finally {
-    if (playID === run) radarBusy(false)
+    if (radarController === controller) cancelRadar()
   }
 }
-function radarRetry(attempt, reason = '雷达暂时没有可播放的歌曲') {
-  if (attempt < 2) {
-    toast('这首推荐暂时无法播放，正在换一首')
-    return playRadar(attempt + 1)
-  }
+function recoverRadar(time = 0) {
+  if (!radarRefreshed || (time > 0 && !radarResumed)) return playRadar(radarAttempt, { time, paused: false })
+  if (radarAttempt < 2) return playRadar(radarAttempt + 1)
   radioState(false)
-  isBusy = false
-  radarBusy(false)
-  updateControls()
-  toast(reason + '，点击雷达可重新获取')
+  toast('雷达音频连接中断，请稍后再试')
 }
 function playCollection(list, start = 0) {
   return playAt(list, start, null, Math.min(5, list.length - 1))
@@ -1491,6 +1534,9 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   if (!list?.[i]) return toast('请先选择一首歌曲')
   stopLoad()
   radioState(!!payload)
+  radarAttempt = payload?.attempt || 0
+  radarRefreshed = !!payload?.refreshed
+  radarResumed = !!(payload && resume)
   viaSource = ''
   const id = playID
   playController = new AbortController()
@@ -1567,7 +1613,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     if (id === playID) {
       isBusy = false
       updateControls()
-      if (payload) return radarRetry(payload.attempt || 0)
+      if (payload) return recoverRadar(resume?.time || 0)
       if (skip > 0 && i + 1 < list.length) {
         toast('这首歌暂时无法播放，正在尝试下一首')
         return playAt(list, i + 1, null, skip - 1)
@@ -1627,6 +1673,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
   }
 }
 function toggle() {
+  if (radarPending) cancelRadar()
   if (duckSession) {
     if (isBusy) return stopDuck(true)
     const media = activeMedia()
@@ -1642,13 +1689,14 @@ function toggle() {
     audio.pause()
     return
   }
-  if (!audio.src || audio.error) return playAt(queues, index)
+  if (!audio.src || audio.error) return radio ? recoverRadar(audio.currentTime || 0) : playAt(queues, index)
   audio.play().catch(() => {
     if (!isBusy) playAt(queues, index)
   })
 }
 function switchTrack(step, ended = false) {
   if (duckSession) return step > 0 ? singDuck(0, $('duckPanel').hidden) : stopDuck(true)
+  if (ended && radarPending) return
   if (radio && step > 0 && (!ended || mode !== 'single')) return playRadar()
   if (!queues.length) return
   if (ended && mode === 'normal' && index === queues.length - 1) return
@@ -1688,7 +1736,9 @@ audio.addEventListener('playing', () => {
   updateControls()
 })
 audio.addEventListener('error', () => {
-  if (!isBusy && audio.getAttribute('src')) toast('播放中断，请重新播放或切换版本')
+  if (isBusy || duckSession || !audio.getAttribute('src') || !audio.error) return
+  if (radio) return recoverRadar(audio.currentTime || 0)
+  toast('播放中断，请重新播放或切换版本')
 })
 audio.addEventListener('pause', updateControls)
 audio.addEventListener('timeupdate', progress)
@@ -1707,7 +1757,7 @@ $('seek').oninput = (e) => seek((activeMedia().duration * e.target.value) / 1000
 if ('mediaSession' in navigator) {
   for (const [act, fn] of Object.entries({
     play: () => { const media=activeMedia(); if(media.paused){ if(media.getAttribute('src')&&!media.error) media.play().catch(()=>{}); else if(!isBusy) toggle() } },
-    pause: () => activeMedia().pause(),
+    pause: () => { cancelRadar(); activeMedia().pause() },
     previoustrack: () => switchTrack(-1),
     nexttrack: () => switchTrack(1),
     seekto: (d) => seek(d.seekTime),
@@ -3039,6 +3089,7 @@ async function freshDuck(signal) {
   }
 }
 async function singDuck(retry = 0, folded = false) {
+  cancelRadar()
   const resume = duckSession?.resume ?? (!audio.paused && !isBusy)
   if (duckSession) stopDuck(false)
   if (isBusy) {
