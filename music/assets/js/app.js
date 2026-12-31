@@ -1401,23 +1401,64 @@ function progress() {
       $('line' + i)?.classList.add('singing')
       for (const j of [i - 1, i + 1]) $('line' + j)?.classList.add('near')
       const initial = lineIndex === -1
+      const advance = !initial && i === lineIndex + 1 && !media.seeking
       lineIndex = i
-      if (Date.now() > scrollUntil) centerLyric(initial)
+      if (Date.now() > scrollUntil) centerLyric(initial, advance)
     }
   }
 }
 let followTimer
-function centerLyric(immediate = false) {
+const lyricMotion = new Map()
+function stopLyricMotion() {
+  for (const animation of lyricMotion.values()) animation.cancel()
+  lyricMotion.clear()
+}
+function centerLyric(immediate = false, advance = false) {
   const box = $('lyrics'),
     el = $('line' + lineIndex)
   if (!box?.clientHeight || !el || !lyricList.length || Date.now() < scrollUntil) return
   const pad = Math.ceil(box.clientHeight / 2) + 'px'
   if (box.style.getPropertyValue('--pad') !== pad) box.style.setProperty('--pad', pad)
-  const top = el.offsetTop + (el.offsetHeight - box.clientHeight) / 2
-  box.scrollTo({
-    top: Math.max(0, top),
-    behavior: immediate || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-  })
+  const top = Math.max(0, el.offsetTop + (el.offsetHeight - box.clientHeight) / 2)
+  const delta = top - box.scrollTop
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!advance || immediate || reduce || !el.animate || !CSS.supports('translate','0 1px') ||
+      delta < 1 || delta > box.clientHeight * 0.8) {
+    stopLyricMotion()
+    box.scrollTo({ top, behavior: immediate || reduce ? 'instant' : 'smooth' })
+    return
+  }
+
+  // Commit the scroll once. Animate only rows crossing the viewport, from their
+  // current visual positions so that fast lines can interrupt the previous move.
+  const rows = []
+  const low = box.scrollTop - 40, high = top + box.clientHeight + 40
+  for (const direction of [-1, 1]) {
+    for (let i = direction < 0 ? lineIndex - 1 : lineIndex; i >= 0 && i < lyricList.length; i += direction) {
+      const row = $('line' + i)
+      if (!row || row.offsetTop > high || row.offsetTop + row.offsetHeight < low) break
+      const shift = lyricMotion.has(row) ? parseFloat(getComputedStyle(row).translate.split(' ')[1]) || 0 : 0
+      rows.push({ row, distance: i - lineIndex, shift })
+    }
+  }
+  stopLyricMotion()
+  box.scrollTo({ top, behavior: 'instant' })
+  const gap = (lyricList[lineIndex + 1]?.time ?? lyricList[lineIndex].time + 1) - lyricList[lineIndex].time
+  const duration = Math.max(210, Math.min(580, gap * 780))
+  const lift = Math.min(box.clientWidth < 500 ? 3 : 5, delta * 0.06) * duration / 580
+  for (const {row, distance, shift} of rows) {
+    const delay = Math.min(5, Math.max(0, distance)) * duration * 0.045
+    const bounce = distance === 0 ? lift : lift * 0.35
+    const animation = row.animate([
+      {translate: '0 ' + (delta + shift) + 'px', easing: 'cubic-bezier(.22,.64,.28,1)'},
+      {translate: '0 ' + -bounce + 'px', offset: 0.72, easing: 'ease-in-out'},
+      {translate: '0 0'}
+    ], {duration, delay, fill: 'backwards'})
+    lyricMotion.set(row, animation)
+    animation.onfinish = () => {
+      if (lyricMotion.get(row) === animation) lyricMotion.delete(row)
+    }
+  }
 }
 function browseLyrics() {
   scrollUntil = Date.now() + 4200
@@ -1888,6 +1929,7 @@ if ('mediaSession' in navigator) {
   }
 }
 function hideNow() {
+  stopLyricMotion()
   lyricObserver.disconnect()
   clearTimeout(followTimer)
   for (const el of all('main,#side,#phone')) el.inert = false
