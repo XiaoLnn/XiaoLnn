@@ -1747,10 +1747,15 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     const preferred = mediaParams(sourceTrack).yz
     const canRetryHQ = !payload && sourceTrack.source === 'qq' && preferred !== 'hq'
     let usingHQ = canRetryHQ && !!resume?.retryHQ
+    // HQ can be unavailable even when SQ works for this exact MID.
+    // Never retry a previously selected SQ, or upgrade in data saver mode.
+    const canTrySQ = !payload && sourceTrack.source === 'qq' && preferred !== 'sq' &&
+      !navigator.connection?.saveData
+    let retrySQ = false
     let alternate = false
     const tried = new Set()
     while (alive()) {
-      const yz = usingHQ ? 'hq' : preferred
+      const yz = retrySQ ? 'sq' : usingHQ ? 'hq' : preferred
       let data
       try {
         if (payload?.urls?.length) data = payload
@@ -1758,6 +1763,11 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
         else data = await cachedPlay(sourceTrack, yz)
       } catch (error) {
         if (!alive()) return
+        if (canTrySQ && yz === 'hq' && error.status === 422) {
+          retrySQ = true
+          toast('当前音质不可用，正在尝试 QQ 音乐无损音源')
+          continue
+        }
         if (canRetryHQ && !usingHQ && !alternate && error.status === 422) {
           usingHQ = true
           continue
@@ -1819,7 +1829,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
       if (result === 'gesture') toast(isNow()?'轻点右上角更多，选择继续播放':'轻点底部播放键继续听歌')
       else if (isPreview) toast('平台仅提供试听片段')
       else if (viaSource) toast('正在播放' + providers[viaSource] + '的同名同歌手版本')
-      else if (usingHQ) toast('已为本曲切换到 HQ，其他歌曲仍使用所选音质')
+      else if (retrySQ || usingHQ) toast('本曲已切换到 QQ 音乐其他音质，默认设置不变')
       return
     }
     throw Error('音频暂时无法播放，可在歌曲菜单中搜索其他版本')
