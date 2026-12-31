@@ -136,13 +136,16 @@ async function readSearch(response, preview) {
   }
   throw Error('搜索连接中断，请重试')
 }
+// This deployment uses the public resolver. Only contact a separately
+// configured QQ handler when explicitly enabled by the site operator.
+const useQQHandler = document.querySelector('meta[name="nie-qq-handler"]')?.content === 'enabled'
 let qqUnavailableUntil = 0
 async function requestData(action, params, signal, preview) {
-  if (bridge && action==='play' && params.source==='qq' && !params.alternate && Date.now() >= qqUnavailableUntil) {
+  if (bridge && useQQHandler && action==='play' && params.source==='qq' && !params.alternate && Date.now() >= qqUnavailableUntil) {
     try {
       const res=await fetch(new URL('qq',bridge),{
         method:'POST', credentials:'omit', redirect:'error', cache:'no-store',
-        signal:signal ? combineSignals([signal,deadline(15000)]) : deadline(15000),
+        signal:signal ? combineSignals([signal,deadline(4000)]) : deadline(4000),
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({mid:params.id,yz:params.yz})
       })
@@ -207,6 +210,10 @@ function candidates(urls) {
 }
 async function startMedia(media, urls, alive) {
   const list = candidates(urls)
+  const qq = urls?.some(url => {
+    try { return /(^|\.)(qq\.com|qqmusic\.com)$/.test(new URL(url).hostname) }
+    catch { return false }
+  })
   for (const src of list) {
     if (!alive()) return 'cancelled'
     let timeout
@@ -217,7 +224,9 @@ async function startMedia(media, urls, alive) {
       await Promise.race([
         media.play(),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(Error('媒体加载超时')), src===list[0] && list.length>1 ? 4800 : 13000)
+          const first = src === list[0] && list.length > 1
+          const limit = qq ? (first ? 3500 : 7500) : (first ? 4800 : 13000)
+          timeout = setTimeout(() => reject(Error('媒体加载超时')), limit)
         }),
       ])
       return alive() ? 'playing' : 'cancelled'
@@ -342,6 +351,7 @@ async function api(action, params, signal, preview) {
 }
 async function fetchData(action, params, signal, preview) {
   const timer = deadline(
+    action === 'play' && params.source === 'qq' ? 20000 :
     action === 'playlist' ? 50000 : ['lyrics', 'search', 'play'].includes(action) ? 44000 : 22000,
   )
   const names = {
@@ -1553,7 +1563,10 @@ function mediaParams(t) {
   }
 }
 const playbackCache=new Map()
-const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify([key(t),yz,t.lookup,t.position])
+// QQ MIDs identify a recording across search, playlists and history.
+const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify(
+  t.source==='qq' ? [key(t),yz] : [key(t),yz,t.lookup,t.position]
+)
 function cachedPlay(t) {
   const k=playbackKey(t), hit=playbackCache.get(k)
   if (hit && hit.until>Date.now()) return hit.promise
@@ -1562,6 +1575,7 @@ function cachedPlay(t) {
   const discard=()=>{ if(playbackCache.get(k)===entry) playbackCache.delete(k) }
   entry.promise=api('play',mediaParams(t)).then(data=>{
     if (!data.urls?.length || data.preview || data.alternate) discard()
+    else if (t.source==='qq') entry.until = Date.now() + 60000
     return data
   },e=>{discard();throw e})
   playbackCache.set(k,entry)
