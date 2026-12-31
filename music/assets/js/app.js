@@ -186,7 +186,7 @@ async function requestData(action, params, signal, preview) {
     throw Error('代理没有返回 JSON，请检查 API 路由和部署日志')
   }
   const data = await response.json()
-  if (!response.ok || data.error) throw Error(data.error || '接口没有返回数据')
+  if (!response.ok || data.error) throw Object.assign(Error(data.error || '接口没有返回数据'), {status:response.status})
   return data
 }
 function candidates(urls) {
@@ -379,7 +379,7 @@ async function fetchData(action, params, signal, preview) {
         : e instanceof TypeError
           ? '网络不可用，请检查连接'
           : e.message
-    throw Error((names[action] || '音乐服务') + ' · ' + reason)
+    throw Object.assign(Error((names[action] || '音乐服务') + ' · ' + reason), {status:e.status})
   }
 }
 document.addEventListener(
@@ -1499,7 +1499,9 @@ function seek(seconds) {
   if (Number.isFinite(seconds) && Number.isFinite(media.duration))
     media.currentTime = Math.max(0, Math.min(seconds, media.duration))
 }
+let recoverQQStream = null
 function stopLoad() {
+  recoverQQStream = null
   cancelRadar()
   if (duckSession) stopDuck(false)
   playID++
@@ -1567,13 +1569,15 @@ const playbackCache=new Map()
 const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify(
   t.source==='qq' ? [key(t),yz] : [key(t),yz,t.lookup,t.position]
 )
-function cachedPlay(t) {
-  const k=playbackKey(t), hit=playbackCache.get(k)
+function cachedPlay(t, yz = mediaParams(t).yz) {
+  const params = mediaParams(t)
+  if (yz) params.yz = yz
+  const k=playbackKey(t,yz), hit=playbackCache.get(k)
   if (hit && hit.until>Date.now()) return hit.promise
   if (playbackCache.size>=12) playbackCache.delete(playbackCache.keys().next().value)
   const entry={until:Date.now()+60000}
   const discard=()=>{ if(playbackCache.get(k)===entry) playbackCache.delete(k) }
-  entry.promise=api('play',mediaParams(t)).then(data=>{
+  entry.promise=api('play',params).then(data=>{
     if (!data.urls?.length || data.preview || data.alternate) discard()
     else if (t.source==='qq') entry.until = Date.now() + 60000
     return data
@@ -1730,18 +1734,29 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     const controller = playController
     const sourceTrack = current
     const alive = () => id === playID && !controller.signal.aborted
-    const playback = payload?.urls?.length
-      ? payload
-      : cachedPlay(sourceTrack)
-    // Lyrics are requested on opening the lyrics view, or supplied by playback.
-    let data = await playback
-    if (!alive()) return
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) {
-        if (data.alternate || payload || sourceTrack.source === 'kuwo') break
-        data = await api('play', { ...mediaParams(sourceTrack), alternate: true }, controller.signal)
+    // A failed high-quality URL says nothing about other encodings of this MID.
+    // Never persist a lower preference or reuse it for a high-quality download.
+    const preferred = mediaParams(sourceTrack).yz
+    const canRetryHQ = !payload && sourceTrack.source === 'qq' && preferred !== 'hq'
+    let usingHQ = canRetryHQ && !!resume?.retryHQ
+    let alternate = false
+    const tried = new Set()
+    while (alive()) {
+      const yz = usingHQ ? 'hq' : preferred
+      let data
+      try {
+        if (payload?.urls?.length) data = payload
+        else if (alternate) data = await api('play', { ...mediaParams(sourceTrack), alternate: true }, controller.signal)
+        else data = await cachedPlay(sourceTrack, yz)
+      } catch (error) {
         if (!alive()) return
+        if (canRetryHQ && !usingHQ && !alternate && error.status === 422) {
+          usingHQ = true
+          continue
+        }
+        throw error
       }
+      if (!alive()) return
       quality = data.quality || ''
       isPreview = !!data.preview
       viaSource = data.source && data.source !== sourceTrack.source ? data.source : ''
@@ -1770,15 +1785,32 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
       if (resume) audio.addEventListener('loadedmetadata',()=>{
         if (alive() && resume.time<audio.duration) audio.currentTime=resume.time
       },{once:true,signal:controller.signal})
-      const result = await startMedia(audio, data.urls, alive)
+      const fresh = (data.urls || []).filter(url => !tried.has(url))
+      fresh.forEach(url => tried.add(url))
+      const result = await startMedia(audio, fresh, alive)
       if (alive() && resume?.paused) audio.pause()
       if (!alive()) return
-      if (result === 'failed') {playbackCache.delete(playbackKey(sourceTrack));continue}
+      if (result === 'failed') {
+        playbackCache.delete(playbackKey(sourceTrack, yz))
+        if (payload || alternate || data.alternate || sourceTrack.source === 'kuwo') break
+        if (canRetryHQ && !usingHQ) usingHQ = true
+        else alternate = true
+        continue
+      }
+      if (canRetryHQ && !usingHQ && !alternate && !viaSource && !isPreview) {
+        // Some players report a dropped FLAC connection after play() resolved.
+        recoverQQStream = () => {
+          if (!alive()) return
+          playbackCache.delete(playbackKey(sourceTrack, preferred))
+          return playAt(queues, index, null, 0, {time:audio.currentTime || 0, retryHQ:true})
+        }
+      }
       isBusy = false
       updateControls()
       if (result === 'gesture') toast(isNow()?'轻点右上角更多，选择继续播放':'轻点底部播放键继续听歌')
       else if (isPreview) toast('平台仅提供试听片段')
       else if (viaSource) toast('正在播放' + providers[viaSource] + '的同名同歌手版本')
+      else if (usingHQ) toast('已为本曲切换到 HQ，其他歌曲仍使用所选音质')
       return
     }
     throw Error('音频暂时无法播放，可在歌曲菜单中搜索其他版本')
@@ -1791,7 +1823,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
         toast('这首歌暂时无法播放，正在尝试下一首')
         return playAt(list, i + 1, null, skip - 1)
       }
-      if ((e.message.includes('公开音源') || e.message.includes('音频暂时无法播放')) && !$('modal').open) {
+      if ((e.status === 422 || e.message.includes('公开音源') || e.message.includes('音频暂时无法播放')) && !$('modal').open) {
         selectedSong = current
         const normalized = (s) =>
           String(s || '')
@@ -1817,7 +1849,8 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
             ' · ' +
             escape(current.artist) +
             '</p><p>' +
-            escape(e.message) +
+            escape(current.source === 'qq' && e.status === 422
+              ? '当前接口没能获取可播放的音源，可以在 QQ 音乐中打开这首歌。' : e.message) +
             '</p>' +
             (alternatives.length
               ? '<div class="quickSources">' +
@@ -1911,6 +1944,11 @@ audio.addEventListener('playing', () => {
 audio.addEventListener('error', () => {
   if (isBusy || duckSession || !audio.getAttribute('src') || !audio.error) return
   if (radio) return recoverRadar(audio.currentTime || 0)
+  if (recoverQQStream && [2,3,4].includes(audio.error.code)) {
+    const retry = recoverQQStream
+    recoverQQStream = null
+    return retry()
+  }
   toast('播放中断，请重新播放或切换版本')
 })
 audio.addEventListener('pause', updateControls)
