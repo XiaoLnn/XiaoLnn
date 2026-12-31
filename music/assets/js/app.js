@@ -1538,7 +1538,7 @@ function qualityMenu(t = current, download = false) {
     '<div class="soundGrid">'+cards+'</div>'+
     (download ? '<p class="soundNote">'+(choices?'优先下载 FLAC，缺少时保留原格式。':'保留原始音频格式。')+'</p>'+
       action('saveAudio','down','下载到设备','soundSave') :
-      '<p class="soundNote">当前音源 · '+escape(quality || '等待播放')+'</p>'))
+      '<p class="soundNote">当前音源 · '+escape(qualityName(quality) || (isBusy ? '正在解析' : '默认音质'))+'</p>'))
 }
 async function changeQuality(source, value) {
   closeModal()
@@ -1781,7 +1781,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
         }
       }
       updateTrack()
-      if ($('nowMeta')) $('nowMeta').textContent = trackMeta()
+      refreshTrackMeta()
       if (resume) audio.addEventListener('loadedmetadata',()=>{
         if (alive() && resume.time<audio.duration) audio.currentTime=resume.time
       },{once:true,signal:controller.signal})
@@ -1957,7 +1957,7 @@ audio.addEventListener('loadedmetadata', () => {
   if (current.duration > 60 && audio.duration > 0 && audio.duration < current.duration * 0.7) {
     isPreview = true
     updateTrack()
-    if ($('nowMeta')) $('nowMeta').textContent = trackMeta()
+    refreshTrackMeta()
     toast('此版本仅返回 ' + clock(audio.duration) + ' 的片段')
   }
   progress()
@@ -1991,10 +1991,23 @@ function hideNow() {
   lyricID++
   lyricList = []
 }
-function trackMeta() {
-  return [providers[viaSource || current.source], quality, isPreview ? '试听' : '', current.album]
-    .filter(Boolean)
-    .join(' · ')
+function qualityName(value) {
+  const q = String(value || '').trim().toLowerCase()
+  if (/master|母带/.test(q)) return '母带'
+  if (/hi[-_ ]?res|高清无损|高解析/.test(q)) return '高清无损'
+  if (/lossless|无损|flac|alac|^sq$/.test(q)) return '无损'
+  if (/exhigh|极高/.test(q)) return '极高'
+  if (/^hq$|高品[质量]|超高/.test(q)) return '高品质'
+  if (/standard|标准/.test(q)) return '标准'
+  const rate = q.match(/(\d+(?:\.\d+)?)\s*k(?:bps|b\/s)/)
+  // Bitrate alone cannot establish lossless or Hi-Res playback.
+  if (rate && +rate[1] > 0) return +rate[1] >= 256 ? '高品质' : '标准'
+  return ''
+}
+function refreshTrackMeta() {
+  if (!$('nowMeta')) return
+  $('nowSource').textContent = [providers[viaSource || current.source], isPreview ? '试听' : ''].filter(Boolean).join(' · ')
+  $('nowQuality').textContent = qualityName(quality) || '音质'
 }
 function showNow() {
   const box = $('now')
@@ -2013,11 +2026,11 @@ function showNow() {
     btn('moreCurrent', 'more', '更多操作', 'glass round') +
     '</div><div class="nowBody"><div class="nowAlbum"><button class="coverToggle" data-act="artToggle" title="切换封面和歌词" aria-label="切换封面和歌词"><img id="largeCover" alt="专辑封面"></button><h2>' +
     escape(current.title) +
-    '</h2><p>' +
+    '</h2><p><span class="nowArtist">' +
     escape(current.artist) +
-    '</p><small id="nowMeta">' +
-    escape(trackMeta()) +
-    '</small></div><section class="lyricArea"><div id="lyrics">正在加载歌词…</div><div id="ltools"></div></section></div>'
+    '</span><span id="nowSource"></span></p><button id="nowMeta" data-act="quality" title="选择播放音质">' +
+    icon('wave') + '<span id="nowQuality"></span></button></div><section class="lyricArea"><div id="lyrics">正在加载歌词…</div><div id="ltools"></div></section></div>'
+  refreshTrackMeta()
   $('largeCover').src = imageFor(current, true)
   box.querySelector('.wash').style.backgroundImage =
     'url("' + encodeURI(imageFor(current)).replaceAll('"', '%22') + '")'
