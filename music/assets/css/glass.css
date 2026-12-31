@@ -340,6 +340,7 @@ dialog.glass {
   transition: transform 0.45s;
 }
 #lyrics {
+  overflow-x: hidden;
   position: relative;
   padding-block: var(--pad, 0px);
   text-align: center;
@@ -391,6 +392,19 @@ dialog.glass {
   text-shadow:
     0 2px 15px #18132634,
     0 0 18px #ffffff20;
+}
+/* Lift the sung phrase, leaving space for wrapped text and translations. */
+@media (prefers-reduced-motion: no-preference) {
+  #lyrics button[data-time].singing {
+    transform: scale(1.024);
+    transition: opacity .28s, filter .3s, transform .56s cubic-bezier(.24,.92,.32,1.48);
+  }
+}
+@media (max-width: 680px) and (prefers-reduced-motion: no-preference) {
+  #lyrics button[data-time].singing { transform: scale(1.01); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #lyrics button[data-time] { transform: none; transition: none; }
 }
 @media (hover: hover) {
   #lyrics button[data-time]:hover {
