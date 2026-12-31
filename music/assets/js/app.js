@@ -1569,6 +1569,15 @@ const playbackCache=new Map()
 const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify(
   t.source==='qq' ? [key(t),yz] : [key(t),yz,t.lookup,t.position]
 )
+async function qqSearchMatch(t, signal) {
+  try {
+    const result = await api('search', {source:'qq', q:t.title.slice(0,100)}, combineSignals([signal, deadline(6500)]))
+    const hit = result.tracks?.find(x => x.source === 'qq' && x.id === t.id &&
+      x.lookup && Number.isInteger(x.position) && x.position >= 1 && x.position <= 60 &&
+      (!x.duration || !t.duration || Math.abs(x.duration-t.duration) <= 5))
+    if (hit) return {...t, lookup:hit.lookup, position:hit.position, artist:hit.artist || t.artist}
+  } catch { /* Keep the original MID if search is unavailable. */ }
+}
 function cachedPlay(t, yz = mediaParams(t).yz) {
   const params = mediaParams(t)
   if (yz) params.yz = yz
@@ -1576,7 +1585,9 @@ function cachedPlay(t, yz = mediaParams(t).yz) {
   // It returns JSON only. Preloading uses this same path.
   if (t.source === 'qq' && bridge) params.download = '1'
   const k=playbackKey(t,yz), hit=playbackCache.get(k)
-  if (hit && hit.until>Date.now()) return hit.promise
+  // A newly verified search position can resolve a previous MID-only miss.
+  const hint = JSON.stringify([t.lookup,t.position])
+  if (hit && hit.until>Date.now() && (!hit.miss || !t.lookup || hit.miss === hint)) return hit.promise
   if (playbackCache.size>=12) playbackCache.delete(playbackCache.keys().next().value)
   const entry={until:Date.now()+60000}
   const discard=()=>{ if(playbackCache.get(k)===entry) playbackCache.delete(k) }
@@ -1589,7 +1600,13 @@ function cachedPlay(t, yz = mediaParams(t).yz) {
     if (!data.urls?.length || data.preview || data.alternate) discard()
     else if (t.source==='qq') entry.until = Date.now() + 60000
     return data
-  },e=>{discard();throw e})
+  },e=>{
+    if (t.source === 'qq' && e.status === 422) {
+      entry.miss = hint
+      entry.until = Date.now()+15000
+    } else discard()
+    throw e
+  })
   playbackCache.set(k,entry)
   return entry.promise
 }
@@ -1751,6 +1768,9 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
     // Never retry a previously selected SQ, or upgrade in data saver mode.
     const canTrySQ = !payload && sourceTrack.source === 'qq' && preferred !== 'sq' &&
       !navigator.connection?.saveData
+    let lookupTrack = sourceTrack
+    let needsLookup = bridge && !payload && sourceTrack.source === 'qq' &&
+      sourceTrack.title && !(sourceTrack.lookup && sourceTrack.position)
     let retrySQ = false
     let alternate = false
     const tried = new Set()
@@ -1760,9 +1780,19 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
       try {
         if (payload?.urls?.length) data = payload
         else if (alternate) data = await api('play', { ...mediaParams(sourceTrack), alternate: true }, controller.signal)
-        else data = await cachedPlay(sourceTrack, yz)
+        else data = await cachedPlay(lookupTrack, yz)
       } catch (error) {
         if (!alive()) return
+        if (needsLookup && error.status === 422) {
+          needsLookup = false
+          const match = await qqSearchMatch(sourceTrack, controller.signal)
+          if (!alive()) return
+          if (match) {
+            lookupTrack = match
+            // Try the numbered lookup on SQ itself before falling back to HQ.
+            if (yz === 'sq' || (yz === 'hq' && !canTrySQ)) continue
+          }
+        }
         if (canTrySQ && yz === 'hq' && error.status === 422) {
           retrySQ = true
           toast('当前音质不可用，正在尝试 QQ 音乐无损音源')
