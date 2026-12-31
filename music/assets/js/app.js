@@ -1572,12 +1572,20 @@ const playbackKey=(t,yz=mediaParams(t).yz)=>JSON.stringify(
 function cachedPlay(t, yz = mediaParams(t).yz) {
   const params = mediaParams(t)
   if (yz) params.yz = yz
+  // FC's download flag limits play resolution to the original provider.
+  // It returns JSON only. Preloading uses this same path.
+  if (t.source === 'qq' && bridge) params.download = '1'
   const k=playbackKey(t,yz), hit=playbackCache.get(k)
   if (hit && hit.until>Date.now()) return hit.promise
   if (playbackCache.size>=12) playbackCache.delete(playbackCache.keys().next().value)
   const entry={until:Date.now()+60000}
   const discard=()=>{ if(playbackCache.get(k)===entry) playbackCache.delete(k) }
   entry.promise=api('play',params).then(data=>{
+    // Older resolvers can still return a successful cross-catalogue match.
+    if (t.source === 'qq' && (data.alternate || data.source !== 'qq')) {
+      discard()
+      throw Object.assign(new Error('QQ 音乐暂时没有返回该版本'), {status:422})
+    }
     if (!data.urls?.length || data.preview || data.alternate) discard()
     else if (t.source==='qq') entry.until = Date.now() + 60000
     return data
@@ -1794,6 +1802,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
         playbackCache.delete(playbackKey(sourceTrack, yz))
         if (payload || alternate || data.alternate || sourceTrack.source === 'kuwo') break
         if (canRetryHQ && !usingHQ) usingHQ = true
+        else if (sourceTrack.source === 'qq') break
         else alternate = true
         continue
       }
@@ -1850,7 +1859,7 @@ async function playAt(list, i = 0, payload = null, skip = 0, resume = null) {
             escape(current.artist) +
             '</p><p>' +
             escape(current.source === 'qq' && e.status === 422
-              ? '当前接口没能获取可播放的音源，可以在 QQ 音乐中打开这首歌。' : e.message) +
+              ? '暂时无法获取 QQ 音乐音源。你可以手动选择其他版本，或在 QQ 音乐中打开。' : e.message) +
             '</p>' +
             (alternatives.length
               ? '<div class="quickSources">' +
